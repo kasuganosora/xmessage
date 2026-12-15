@@ -10,20 +10,26 @@
 
 ## 先跑起来
 
-需要 Go 1.25+ 和 [GoUI](https://github.com/kasuganosora/ui) 源码。仓库里的 `go.work` 指向 `../ui`，所以把两个仓库放在同一父目录即可本地联调：
-
-```
-<parent>/
-  ui/          # github.com/kasuganosora/ui
-  xmessage/    # 本仓库
-```
+需要 Go 1.25+。GoUI 通过 Go 模块拉取（`github.com/kasuganosora/ui v0.4.7`），不用自己准备源码：
 
 ```bash
+git clone git@github.com:kasuganosora/xmessage.git
 cd xmessage
 go run .                 # 没有任何凭据时自动进入演示模式
 ```
 
-GoUI 需要是包含 `AppOptions.FontSDF` 和 Metal 文字覆盖率修复的版本（字体发虚/笔画缺角就是旧版着色器把覆盖率当成 SDF 阈值化的结果）。本地 `../ui` 满足这个条件时，`go run .` 会直接使用它，不需要联网拉依赖。
+v0.4.7 起 GoUI 才有 `AppOptions.FontSDF` 和 Metal 文字覆盖率修复；更早版本会把覆盖率当成 SDF 阈值化，字会发虚、笔画缺角。
+
+如果要同时改 GoUI 和本客户端，可在本地自建 `go.work` 指向同级的 `../ui`（该文件被 `.gitignore` 忽略，不会进仓库，也不会影响独立 clone）：
+
+```
+go 1.25.0
+
+use (
+	.
+	../ui
+)
+```
 
 演示模式不需要服务器，内置 6 段示例会话；输入框可以直接发消息，会有一条自动回复。
 

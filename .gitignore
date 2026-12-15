@@ -1,6 +1,11 @@
 # WorkBuddy session artifacts (screenshot metadata, not project sources)
 *.miora
 
+# Local-only Go workspace linking ../ui for side-by-side library work.
+# Publishing it would break a standalone clone (../ui does not exist there).
+go.work
+go.work.sum
+
 # macOS / editor
 .DS_Store
 *.swp
