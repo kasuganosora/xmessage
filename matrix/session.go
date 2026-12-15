@@ -28,6 +28,7 @@ func (s *Session) AttachCrypto(cr *Crypto) { s.crypto = cr }
 // Run long-polls /sync until the context is cancelled. Transient failures
 // back off instead of spinning a hot loop against an unreachable server.
 func (s *Session) Run(ctx context.Context) {
+	defer s.Store.MaybePersist(true)
 	backoff := 500 * time.Millisecond
 	joinedChecked := false
 	for {
@@ -79,7 +80,20 @@ func (s *Session) Run(ctx context.Context) {
 		if s.crypto != nil {
 			s.crypto.ProcessSync(ctx, resp, since)
 		}
+		// A limited timeline means the server skipped events. Remember the
+		// prev_batch cursor so /messages can fill the gap on demand.
+		for id, joined := range resp.Rooms.Join {
+			if joined.Timeline.Limited && joined.Timeline.PrevBatch != "" {
+				s.Store.SetHistoryToken(id, joined.Timeline.PrevBatch)
+			}
+		}
 		s.Store.ApplySync(resp)
+		// Key requests need the network, so they run after the store lock
+		// is released by ApplySync.
+		if s.crypto != nil {
+			s.crypto.RequestMissingKeys(ctx)
+		}
+		s.Store.MaybePersist(false)
 		// Some servers answer the first /sync with no rooms at all. Ask once
 		// for the joined-room IDs so the list is not empty until a later sync.
 		if !joinedChecked {

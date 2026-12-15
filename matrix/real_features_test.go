@@ -337,3 +337,56 @@ func TestRealMediaAndE2EE(t *testing.T) {
 		t.Errorf("after restart alice decrypted %q, want %q", got, reply)
 	}
 }
+
+// TestRealCrossSigning verifies the advanced E2EE path against a real
+// homeserver: UIA-backed cross-signing setup, SSSS recovery key round-trip,
+// seed export/import and device trust listing.
+func TestRealCrossSigning(t *testing.T) {
+	creds := realCredentials(t)
+	password := os.Getenv("MATRIX_TEST_PASSWORD_A")
+	if password == "" {
+		t.Skip("set MATRIX_TEST_PASSWORD_A for the UIA cross-signing test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	c := loginReal(t, ctx, creds.server, creds.tokenA, creds.userA, creds.passA)
+	c.Password = password
+	st := NewStore()
+	st.SetIdentity(c.UserID, c.Server)
+	stateRoot := os.Getenv("MATRIX_TEST_STATE_DIR")
+	if stateRoot == "" {
+		stateRoot = filepath.Join(os.TempDir(), "matrix-client-e2ee-test")
+	}
+	// Match the media/E2EE test's per-device state directory exactly: a
+	// second Olm account for one device ID makes the server reject the keys.
+	state := filepath.Join(stateRoot, stateKey(c.DeviceID), "crypto.json")
+	cr, err := NewCrypto(ctx, c, st, c.DeviceID, state)
+	if err != nil {
+		t.Fatalf("crypto init: %v", err)
+	}
+	key, err := cr.SetupCrossSigning(ctx)
+	if err != nil {
+		t.Fatalf("cross-signing setup: %v", err)
+	}
+	if key == "" {
+		t.Fatal("empty recovery key")
+	}
+	if got, err := cr.ExportRecoveryKey(); err != nil || got != key {
+		t.Fatalf("export recovery key: %q / %v", got, err)
+	}
+	if err := cr.ImportRecoveryKey(ctx, key); err != nil {
+		t.Fatalf("verify recovery key: %v", err)
+	}
+	seeds, err := cr.ExportSeeds()
+	if err != nil || seeds == "" {
+		t.Fatalf("export seeds: %q / %v", seeds, err)
+	}
+	if err := cr.ImportSeeds(ctx, seeds); err != nil {
+		t.Fatalf("import seeds: %v", err)
+	}
+	devices := cr.Devices(ctx)
+	if len(devices) == 0 {
+		t.Fatal("device list is empty")
+	}
+	t.Logf("cross-signing ready, %d devices: %v", len(devices), devices)
+}

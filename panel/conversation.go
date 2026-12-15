@@ -26,6 +26,8 @@ type convBlock struct {
 	bubbleW    float32
 	bubbleH    float32
 	media      bool
+	quote      []string
+	reactions  []string
 }
 
 // conversationBlocks is the single source of truth for message geometry:
@@ -60,7 +62,17 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(11) + 10
 			b.h = b.bubbleH + 8
 		default:
-			b.lines = p.wrap(m.Body, msgFontSize, textW)
+			b.lines = p.wrap(richPlain(*m), msgFontSize, textW)
+			if m.ReplyTo != "" {
+				for i := range msgs {
+					if msgs[i].ID == m.ReplyTo {
+						label := "↳ " + msgs[i].SenderName + "：" + richPlain(msgs[i])
+						b.quote = p.wrap(label, 10, textW)
+						break
+					}
+				}
+			}
+			b.reactions = m.ReactionKeys()
 			widest := float32(0)
 			for _, line := range b.lines {
 				if w := p.measure(line, msgFontSize); w > widest {
@@ -68,8 +80,16 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				}
 			}
 			meta := clockTime(m.TS)
+			if m.Edited {
+				meta = "已编辑 · " + meta
+			}
 			if m.Mine {
 				meta += "  ✓✓"
+			}
+			for _, line := range b.quote {
+				if w := p.measure(line, 10); w > widest {
+					widest = w
+				}
 			}
 			metaW := p.measure(meta, 10) + 8
 			if metaW > widest {
@@ -86,8 +106,14 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				}
 			}
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(msgFontSize) + 12 + 15
+			if len(b.quote) > 0 {
+				b.bubbleH += float32(len(b.quote))*p.lineHeight(10) + 8
+			}
 			if b.media {
 				b.bubbleH += mediaCardH + 6
+			}
+			if len(b.reactions) > 0 {
+				b.h += 22
 			}
 			gap := float32(10)
 			if m.Sender == lastSender && m.TS-lastTS < 5*60*1000 && m.TS >= lastTS {
@@ -169,7 +195,7 @@ func (c *Controller) drawChatHeader(p *painter, b uimath.Rect) {
 		return
 	}
 	ax, ay := b.X+16, b.Y+(h-40)/2
-	p.circle(ax, ay, 40, avatarColor(r.ID), matrix.Initials(r.Name), 15)
+	c.drawAvatar(p, ax, ay, 40, r.Avatar, r.Name, 15)
 	tx := ax + 52
 	btnW := float32(36)
 	p.text(p.truncate(r.Name, 15, b.Width-120), tx, b.Y+12, 15, b.Width-120, light.text, zText)
@@ -186,7 +212,13 @@ func (c *Controller) roomSubtitle(r matrix.Room) string {
 		return r.Typing[0] + " 正在输入…"
 	}
 	if r.Direct {
-		return "在线"
+		c.presenceMu.RLock()
+		p := c.presence[r.ID]
+		c.presenceMu.RUnlock()
+		if p != "" {
+			return presenceLabel(p)
+		}
+		return "私聊"
 	}
 	if r.Members > 0 {
 		return itoa(r.Members) + " 位成员"
@@ -246,14 +278,41 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		p.rect(uimath.NewRect(bx+b.bubbleW-6, by+b.bubbleH-14, 10, 10), bg, 5, zFill)
 	}
 	lh := p.lineHeight(msgFontSize)
+	quoteH := float32(0)
+	if len(b.quote) > 0 {
+		quoteH = float32(len(b.quote))*p.lineHeight(10) + 8
+		quoteBG := uimath.ColorHex("#E8F1FB")
+		if m.Mine {
+			quoteBG = uimath.ColorHex("#2C7FD6")
+		}
+		p.rect(uimath.NewRect(bx+8, by+6, b.bubbleW-16, quoteH-4), quoteBG, 6, zFill)
+		for i, line := range b.quote {
+			p.text(line, bx+13, by+8+float32(i)*p.lineHeight(10), 10, b.bubbleW-26,
+				quoteBGText(m.Mine), zText)
+		}
+	}
 	for i, line := range b.lines {
-		p.text(line, bx+11, by+7+float32(i)*lh, msgFontSize, b.bubbleW-22, fg, zText)
+		p.text(line, bx+11, by+7+quoteH+float32(i)*lh, msgFontSize, b.bubbleW-22, fg, zText)
 	}
 	metaTop := by + b.bubbleH - 18
 	if b.media {
-		c.drawMediaCard(p, m.Attachment, bx+11, by+7+float32(len(b.lines))*lh, b.bubbleW-22, metaTop)
+		c.drawMediaCard(p, m.Attachment, bx+11, by+7+quoteH+float32(len(b.lines))*lh, b.bubbleW-22, metaTop)
+	}
+	if len(b.reactions) > 0 {
+		rx := bx + 8
+		for _, key := range b.reactions {
+			label := key + " " + itoa(m.Reactions[key])
+			w := p.measure(label, 10) + 16
+			p.rect(uimath.NewRect(rx, by+b.bubbleH+2, w, 18), light.page, 9, zFill)
+			p.rect(uimath.NewRect(rx, by+b.bubbleH+2, w, 18), light.line, 9, zFill)
+			p.text(label, rx+8, by+b.bubbleH+5, 10, w-16, light.accent, zText)
+			rx += w + 4
+		}
 	}
 	clock := clockTime(m.TS)
+	if m.Edited {
+		clock = "已编辑 · " + clock
+	}
 	if m.Pending {
 		clock += "  ⋯"
 	} else if m.Failed {
@@ -281,7 +340,11 @@ func (c *Controller) clickChat(x, y float32) {
 		return
 	}
 	if m := c.hitBubble(x, y); m != nil && m.Attachment != nil {
-		c.downloadAttachment(*m)
+		if isImageAttachment(m.Attachment) {
+			c.openViewer(*m)
+		} else {
+			c.downloadAttachment(*m)
+		}
 	}
 }
 
@@ -295,4 +358,24 @@ func (c *Controller) bubbleCount() int {
 		}
 	}
 	return n
+}
+
+func quoteBGText(mine bool) uimath.Color {
+	if mine {
+		return light.bubbleOutText
+	}
+	return light.secondary
+}
+
+func presenceLabel(state string) string {
+	switch state {
+	case "online":
+		return "在线"
+	case "offline":
+		return "离线"
+	case "unavailable":
+		return "离开"
+	default:
+		return state
+	}
 }

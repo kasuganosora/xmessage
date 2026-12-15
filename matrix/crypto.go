@@ -32,11 +32,13 @@ type Crypto struct {
 	store   *fileStore
 	path    string
 
-	mu      sync.RWMutex
-	rooms   map[id.RoomID]bool
-	members map[id.RoomID]map[id.UserID]bool
-	users   map[id.UserID][]id.RoomID
-	lastErr string // last decryption failure, for diagnostics and the UI
+	mu          sync.RWMutex
+	rooms       map[id.RoomID]bool
+	members     map[id.RoomID]map[id.UserID]bool
+	users       map[id.UserID][]id.RoomID
+	lastErr     string // last decryption failure, for diagnostics and the UI
+	recoveryKey string // SSSS recovery key, memory only; never persisted
+	password    string // in-memory password for UIA, never persisted
 }
 
 // LastDecryptError returns the most recent decryption failure reason. An
@@ -91,7 +93,7 @@ func NewCrypto(ctx context.Context, c *Client, s *Store, deviceID, statePath str
 		Log:           zerolog.New(os.Stderr).Level(zerolog.WarnLevel),
 	}
 	cr := &Crypto{
-		client: mc, store: fs, path: statePath,
+		client: mc, store: fs, path: statePath, password: c.Password,
 		rooms:   make(map[id.RoomID]bool),
 		members: make(map[id.RoomID]map[id.UserID]bool),
 		users:   make(map[id.UserID][]id.RoomID),
@@ -219,6 +221,7 @@ func (cr *Crypto) Decrypt(roomID string, ev Event) (Event, bool) {
 	plain, err := cr.machine.DecryptMegolmEvent(context.Background(), wrapped)
 	if err != nil {
 		cr.setDecryptError(err)
+		noteMissingKey(roomID, ev, err)
 		return ev, false
 	}
 	if plain == nil || len(plain.Content.Raw) == 0 {

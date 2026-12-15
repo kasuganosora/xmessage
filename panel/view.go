@@ -45,6 +45,29 @@ type Controller struct {
 	pickerBG *surface
 	fileSrc  diskFileSource
 
+	// Modal overlays and their shared input widgets.
+	overlay    *surface
+	modalInput *widget.Input
+	modalArea  *widget.TextArea
+	expand     *widget.Button
+	ovKind     int
+	ovTitle    string
+	ovRows     []overlayRow
+	ovInput    string
+	menuMsg    matrix.Message
+	menuX      float32
+	menuY      float32
+	viewerTex  render.TextureHandle
+	viewerMsg  matrix.Message
+	replyTo    *matrix.Message
+	editID     string
+
+	lastNotifyTS int64
+	notifyInit   bool
+	hist         historyState
+	presence     map[string]string
+	presenceMu   sync.RWMutex
+
 	pickerOpen   bool
 	thumbMu      sync.Mutex
 	thumbBytes   map[string][]byte
@@ -105,6 +128,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		demo: demo, ctx: ctx, hoverRow: -1, fileSrc: newDiskFileSource(),
 		rooms: []matrix.Room{}, messages: map[string][]matrix.Message{},
 		detailOn:   true,
+		presence:   map[string]string{},
 		thumbBytes: map[string][]byte{}, thumbLoading: map[string]bool{}, thumbFailed: map[string]bool{},
 		thumbs: map[string]render.TextureHandle{},
 	}
@@ -134,6 +158,11 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.compose.SetPlaceholder("输入消息…")
 	c.compose.SetFontSize(14)
 	c.compose.OnEnter(func(string) { c.sendMessage() })
+	c.compose.OnChange(func(string) {
+		if c.session != nil && c.selected != "" {
+			c.session.NotifyTyping(c.ctx, c.selected)
+		}
+	})
 	parent.AppendChild(c.compose)
 
 	c.send = widget.NewButton(tree, "发送", cfg)
@@ -155,6 +184,36 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	parent.AppendChild(c.pickerBG)
 	parent.AppendChild(c.picker)
 
+	c.overlay = newSurface(tree, cfg, c.drawOverlay)
+	c.modalInput = widget.NewInput(tree, cfg)
+	c.modalInput.SetPlaceholder("输入…")
+	c.modalInput.SetFontSize(13)
+	c.modalInput.OnChange(c.onModalChange)
+	c.modalArea = widget.NewTextArea(tree, cfg)
+	c.modalArea.SetPlaceholder("写点什么…")
+	c.modalArea.SetRows(4)
+	c.modalArea.OnChange(c.onModalChange)
+	c.expand = widget.NewButton(tree, "⇱", cfg)
+	c.expand.SetFontSize(15)
+	c.expand.OnClick(func() {
+		c.replyTo, c.editID = nil, ""
+		c.modalArea.SetValue("")
+		c.openOverlay(ovCompose, "写消息")
+	})
+	parent.AppendChild(c.overlay)
+	parent.AppendChild(c.modalInput)
+	parent.AppendChild(c.modalArea)
+	parent.AppendChild(c.expand)
+	c.overlay.onMouse(event.MouseClick, c.clickOverlay)
+	c.chat.On(event.MouseDown, func(ev *event.Event) {
+		if ev.Button != event.MouseButtonRight {
+			return
+		}
+		if m := c.hitBubble(ev.GlobalX, ev.GlobalY); m != nil {
+			c.openContextMenu(*m, ev.GlobalX, ev.GlobalY)
+		}
+	})
+
 	c.sidebar.onMouse(event.MouseClick, c.clickSidebar)
 	c.sidebar.onMouse(event.MouseMove, c.moveSidebar)
 	c.sidebar.On(event.MouseWheel, func(ev *event.Event) {
@@ -165,9 +224,14 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.pickerBG.onMouse(event.MouseClick, c.clickPickerFrame)
 	c.detail.onMouse(event.MouseClick, c.clickDetail)
 	c.chat.On(event.MouseWheel, func(ev *event.Event) {
-		c.chatOff = clamp(c.chatOff+ev.WheelDY*30, 0, c.maxChatScroll())
+		maxScroll := c.maxChatScroll()
+		c.chatOff = clamp(c.chatOff+ev.WheelDY*30, 0, maxScroll)
+		if c.chatOff >= maxScroll-1 && maxScroll > 0 {
+			c.loadMoreHistory()
+		}
 		tree.MarkDirty(tree.Root())
 	})
+	c.addShortcuts()
 
 	c.refresh()
 	return c
@@ -197,6 +261,9 @@ func (c *Controller) refresh() {
 	c.rooms = c.store.FilterRooms(c.filter)
 	st := c.store.Snapshot()
 	c.messages = st.Messages
+	c.applyHistoryAnchor()
+	c.notifyNewMessages(st.Messages)
+	c.loadPresence(st)
 	switch {
 	case c.demo:
 		c.status = "演示模式 · 本地示例会话"
@@ -257,10 +324,19 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.chat, f.leftW, 0, f.chatW, f.chatTop+f.chatH)
 	c.set(c.detail, w-f.rightW, 0, f.rightW, h)
 	c.set(c.search, 12, 12, f.leftW-24, f.searchH)
-	c.set(c.compose, f.leftW+16, f.chatTop+f.chatH+9, f.chatW-32-92-44, f.composerH-18)
+	c.set(c.compose, f.leftW+16, f.chatTop+f.chatH+9, f.chatW-32-92-88, f.composerH-18)
+	c.set(c.expand, f.leftW+f.chatW-16-168, f.chatTop+f.chatH+9, 40, f.composerH-18)
 	c.set(c.attach, f.leftW+f.chatW-16-124, f.chatTop+f.chatH+9, 40, f.composerH-18)
 	c.set(c.send, f.leftW+f.chatW-16-80, f.chatTop+f.chatH+9, 80, f.composerH-18)
 	c.placePicker(w, h)
+	c.placeOverlay(w, h)
+	// Native input widgets draw above our custom dim layer, so hide the
+	// composer and search controls while any sheet is open.
+	if c.pickerOpen || c.ovKind != ovNone {
+		for _, w := range []widget.Widget{c.search, c.compose, c.expand, c.attach, c.send} {
+			c.set(w, 0, 0, 0, 0)
+		}
+	}
 	// Keep the offset valid when the window (and therefore the transcript
 	// viewport) changes size. chatOff=0 stays bottom-anchored.
 	c.chatOff = clamp(c.chatOff, 0, c.maxChatScroll())
@@ -351,6 +427,31 @@ func (c *Controller) sendMessage() {
 	}
 	c.compose.SetValue("")
 	c.chatOff = 0
+	if c.replyTo != nil {
+		to := *c.replyTo
+		c.replyTo = nil
+		if !c.demo && c.session != nil {
+			room := c.selected
+			go func() {
+				if _, err := c.session.SendReply(c.ctx, room, text, to); err != nil {
+					c.showToast("回复失败：" + err.Error())
+				}
+			}()
+			return
+		}
+	}
+	if c.editID != "" {
+		id, room := c.editID, c.selected
+		c.editID = ""
+		if !c.demo && c.session != nil {
+			go func() {
+				if err := c.session.EditEvent(c.ctx, room, id, text); err != nil {
+					c.showToast("编辑失败：" + err.Error())
+				}
+			}()
+			return
+		}
+	}
 	if c.demo {
 		c.store.AddLocal(c.selected, text, demoTxn())
 		room := c.selected
@@ -400,4 +501,60 @@ func (c *Controller) SelectedRoom() (matrix.Room, bool) {
 		}
 	}
 	return matrix.Room{}, false
+}
+
+// addShortcuts wires a few desktop-style shortcuts onto the root widget.
+func (c *Controller) addShortcuts() {
+	c.tree.AddHandler(c.root.ElementID(), event.KeyDown, func(ev *event.Event) {
+		switch {
+		case ev.Key == event.KeyEscape && c.ovKind != ovNone:
+			c.closeOverlay()
+		case ev.Modifiers.Ctrl && ev.Key == event.KeyF:
+			c.openTool("search")
+		case ev.Modifiers.Ctrl && ev.Key == event.KeyK:
+			c.openTool("rooms")
+		}
+	})
+}
+
+// loadPresence fetches the peer's presence for DMs on demand. /sync excludes
+// presence on purpose (it would dominate the initial payload), so this is a
+// single lazy request per selected conversation.
+func (c *Controller) loadPresence(st matrix.State) {
+	if c.session == nil || c.presence == nil {
+		return
+	}
+	r, ok := c.SelectedRoom()
+	if !ok || !r.Direct {
+		return
+	}
+	c.presenceMu.RLock()
+	_, cached := c.presence[r.ID]
+	c.presenceMu.RUnlock()
+	if cached {
+		return
+	}
+	peer := ""
+	for id := range r.DisplayName {
+		if id != st.UserID {
+			peer = id
+			break
+		}
+	}
+	if peer == "" {
+		return
+	}
+	c.presenceMu.Lock()
+	c.presence[r.ID] = ""
+	c.presenceMu.Unlock()
+	go func(roomID, userID string) {
+		state, err := c.session.Presence(c.ctx, userID)
+		if err != nil {
+			return
+		}
+		c.presenceMu.Lock()
+		c.presence[roomID] = state
+		c.presenceMu.Unlock()
+		c.tree.MarkDirty(c.tree.Root())
+	}(r.ID, peer)
 }

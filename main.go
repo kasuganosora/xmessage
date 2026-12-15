@@ -79,7 +79,7 @@ func main() {
 	user := flag.String("user", "", "Matrix 用户 ID，如 @me:example.org")
 	password := flag.String("password", "", "密码（仅用于换取 token，不写入磁盘）")
 	token := flag.String("token", "", "访问令牌（优先于 -password）")
-	sessionFile := flag.String("session", sessionPath(), "保存访问令牌的文件（0600）")
+	sessionFlag := flag.String("session", "", "保存访问令牌的文件（0600）")
 	demo := flag.Bool("demo", false, "离线演示模式：用内置示例会话展示布局")
 	backend := flag.String("backend", "auto", "渲染后端（auto/metal/vulkan/gl）")
 	sdf := flag.Bool("sdf", false, "字形使用 SDF 距离场图集（默认灰度覆盖率）")
@@ -87,14 +87,62 @@ func main() {
 	height := flag.Int("height", 800, "窗口高度")
 	logout := flag.Bool("logout", false, "删除已保存的访问令牌后退出")
 	noE2EE := flag.Bool("no-e2ee", false, "关闭端到端加密（故障排查用）")
+	accountKey := flag.String("account", "", "使用已保存的账号（user_id|device_id）")
+	listAccounts := flag.Bool("list-accounts", false, "列出已保存的账号后退出")
 	flag.Parse()
 
+	if *listAccounts {
+		book, err := matrix.LoadAccounts()
+		if err != nil {
+			fmt.Println("还没有保存的账号")
+			return
+		}
+		for _, a := range book.Accounts {
+			mark := "  "
+			if book.Active == a.UserID+"|"+a.DeviceID {
+				mark = "* "
+			}
+			fmt.Printf("%s%s|%s  %s\n", mark, a.UserID, a.DeviceID, a.Server)
+		}
+		return
+	}
+	sessPath := *sessionFlag
+	if sessPath == "" {
+		sessPath = sessionPath()
+		if *accountKey != "" {
+			book, err := matrix.LoadAccounts()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "读取账号列表失败：", err)
+				os.Exit(1)
+			}
+			if a, ok := book.Find(*accountKey); ok && a.File != "" {
+				sessPath = a.File
+			} else {
+				fmt.Fprintln(os.Stderr, "找不到账号：", *accountKey)
+				os.Exit(2)
+			}
+		}
+	}
+
 	if *logout {
-		if err := os.Remove(*sessionFile); err != nil && !os.IsNotExist(err) {
+		if saved, err := loadSession(sessPath); err == nil {
+			if c, cerr := matrix.NewClient(saved.Server, nil); cerr == nil {
+				c.Token, c.UserID, c.DeviceID = saved.Token, saved.UserID, saved.DeviceID
+				// Invalidating the server-side token matters: deleting the
+				// local file alone leaves a live device on the account.
+				if lerr := c.Logout(context.Background()); lerr != nil {
+					fmt.Fprintln(os.Stderr, "服务端登出失败（本地令牌仍会删除）：", lerr)
+				}
+			}
+			if p, perr := matrix.NewPersister(saved.UserID, saved.DeviceID); perr == nil {
+				_ = p.Remove()
+			}
+		}
+		if err := os.Remove(sessPath); err != nil && !os.IsNotExist(err) {
 			fmt.Fprintln(os.Stderr, "删除会话失败：", err)
 			os.Exit(1)
 		}
-		fmt.Println("已删除本地访问令牌")
+		fmt.Println("已登出并删除本地会话与历史")
 		return
 	}
 
@@ -110,7 +158,7 @@ func main() {
 	var session *matrix.Session
 	// A previously saved token is a valid credential source: without this
 	// check a second launch would silently fall back to the offline demo.
-	saved, savedErr := loadSession(*sessionFile)
+	saved, savedErr := loadSession(sessPath)
 	hasCredentials := *homeserver != "" || *token != "" || *password != "" || *user != "" || savedErr == nil
 	demoMode := *demo || !hasCredentials
 
@@ -142,7 +190,7 @@ func main() {
 				fmt.Fprintln(os.Stderr, "登录失败：", err)
 				os.Exit(1)
 			}
-			if err := saveSession(*sessionFile, savedSession{
+			if err := saveSession(sessPath, savedSession{
 				Server: client.Server, UserID: client.UserID,
 				Token: client.Token, DeviceID: client.DeviceID,
 			}); err != nil {
@@ -155,12 +203,54 @@ func main() {
 				fmt.Fprintln(os.Stderr, "已保存的令牌失效（可用 -logout 清除）：", err)
 				os.Exit(1)
 			}
+		case *user != "" && *password == "":
+			// Some homeservers only offer SSO. We cannot host the browser
+			// callback, so report it instead of failing with an opaque 401.
+			flows, ferr := client.LoginFlows(ctx)
+			if ferr == nil {
+				for _, f := range flows {
+					if f == "m.login.sso" {
+						fmt.Fprintln(os.Stderr, "该服务器要求 SSO 登录，请在浏览器完成认证后把 access token 传给 -token")
+						os.Exit(2)
+					}
+				}
+			}
+			fmt.Fprintln(os.Stderr, "错误：-user 需要同时提供 -password 或 -token")
+			os.Exit(2)
 		default:
 			fmt.Fprintln(os.Stderr, "错误：需要 -token、-password 或已保存的会话；也可用 -demo 离线演示")
 			os.Exit(2)
 		}
+		if *password != "" {
+			client.Password = *password
+		}
+		if client.UserID != "" {
+			book, berr := matrix.LoadAccounts()
+			if berr != nil {
+				book = matrix.AccountBook{}
+			}
+			book.Upsert(matrix.Account{
+				UserID: client.UserID, Server: client.Server,
+				DeviceID: client.DeviceID, File: sessPath,
+			})
+			if err := book.Save(); err != nil {
+				fmt.Fprintln(os.Stderr, "保存账号列表失败（本次仍可继续）：", err)
+			}
+		}
 		store.SetIdentity(client.UserID, client.Server)
 		session = matrix.NewSession(client, store)
+		// Restore the local transcript before the sync loop starts. An
+		// account/device mismatch (or a corrupt file) falls back to /sync.
+		if p, perr := matrix.NewPersister(client.UserID, client.DeviceID); perr == nil {
+			if ps, lerr := p.Load(); lerr == nil && ps.UserID == client.UserID && ps.Server == client.Server {
+				store.Restore(ps)
+				if *password != "" {
+					client.Password = *password
+				}
+				store.SetIdentity(client.UserID, client.Server)
+			}
+			store.SetPersister(p)
+		}
 		if !*noE2EE && client.DeviceID != "" {
 			statePath, pathErr := matrix.CryptoStorePath(client.UserID, client.DeviceID)
 			if pathErr == nil {

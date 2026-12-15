@@ -3,8 +3,8 @@
 一个用 [GoUI](https://github.com/kasuganosora/ui) 写的桌面 Matrix 客户端，界面仿照 Telegram 的三栏布局。
 
 - 左边：搜索框 + 会话列表（头像、置顶、未读、免打扰、最后一条消息）
-- 中间：消息气泡流（日期分隔、发送者、时间、已发送标记、附件卡片）+ 输入框
-- 右边：会话详情（成员、主题、类型、加密、置顶/通知开关、标记已读）
+- 中间：消息气泡流（日期分隔、发送者、时间、已发送标记、附件卡片、引用、编辑标记、表情回应、富文本）+ 输入框
+- 右边：会话详情（成员、主题、类型、加密、置顶/通知开关、标记已读）+ 四个工具入口
 
 协议和界面是分开的：`matrix/` 只管网络和状态，`panel/` 只管画界面，根目录 `main.go` 只负责参数和窗口。
 
@@ -39,16 +39,18 @@ use (
 想连真实的 homeserver：
 
 ```bash
-# 用密码登录（只用来换 token，密码不会写进磁盘）
+# 用密码登录（只用来换 token，密码不落盘；本次进程内可用于交叉签名的 UIA）
 go run -tags goolm . -homeserver https://example.org -user @me:example.org -password '你的密码'
 
 # 或者直接用 access token
 go run -tags goolm . -homeserver https://example.org -token '你的 token'
 ```
 
-登录成功后，token 和设备 ID 会存到系统配置目录下的 `matrix-client/session.json`（权限 `0600`），下次直接 `make run` 就能接着用。加密密钥另存在 `matrix-client/crypto/<设备标识>.json` 和同名 `.key`（都是 `0600`）：Olm 会话用 pickle key 加密后落盘，重启不会丢历史消息的解密能力，`-logout` 不会删除它们。丢了密钥文件而 token 还在时，服务端会拒绝为新 Olm 账户重复上传一次性密钥，此时需要重新登录换一台设备。
+只支持 SSO 的服务器会给出明确提示：浏览器完成认证后把 access token 传给 `-token` 即可。
 
-要退出登录：
+登录成功后，token 和设备 ID 会存到系统配置目录下的 `matrix-client/session.json`（权限 `0600`），下次直接 `make run` 就能接着用。加密密钥另存在 `matrix-client/crypto/<设备标识>.json` 和同名 `.key`（都是 `0600`）：Olm 会话用 pickle key 加密后落盘，重启不会丢历史消息的解密能力。消息本身另存 `matrix-client/history/<账号设备哈希>.json`（同样是 `0600`，每房间最多 500 条），重启后先恢复本地记录再续 `/sync`。
+
+要退出登录（会调用服务端 `/logout` 撤销令牌，并删除本地会话与历史）：
 
 ```bash
 go run -tags goolm . -logout
@@ -63,7 +65,9 @@ go run -tags goolm . -logout
 | `-user` / `-password` | 密码登录用；密码不落盘 |
 | `-token` | 直接用 access token，优先于密码 |
 | `-session` | 自定义会话文件路径 |
-| `-logout` | 删除已保存的 token 后退出 |
+| `-logout` | 撤销服务端令牌并删除本地会话与历史后退出 |
+| `-account` | 使用已保存的某个账号（`user_id\|device_id`） |
+| `-list-accounts` | 列出已保存的账号后退出 |
 | `-backend` | 渲染后端：`auto`（默认）/ `metal` / `vulkan` / `gl` |
 | `-sdf` | 字形走 SDF 距离场图集（默认灰度覆盖率图集） |
 | `-width` / `-height` | 窗口大小，默认 1280×800 |
@@ -72,43 +76,65 @@ go run -tags goolm . -logout
 ## 界面能做什么
 
 - 左侧搜索框实时过滤会话；滚轮滚动列表；点击切换会话（顺带清未读）
-- 右侧详情可以置顶会话、开关消息通知、标记已读
-- 中间输入框回车或点「发送」发消息：先显示乐观回显，服务器确认后替换成真实事件，失败会标红
-- 输入框右侧 `＋` 打开文件选择器（只读目录浏览，根目录是用户主目录），选中后上传并发送；演示模式不发送
-- 附件气泡显示文件名、大小和图片缩略图；点击气泡把原文件（或解密后的原文件）存到 `~/Downloads`，同名文件自动加序号，不会覆盖
+- 中间输入框回车或点「发送」发消息：先显示乐观回显，服务器确认后替换成真实事件，失败会标红；输入时会发 typing 通知
+- `⇱` 展开多行编辑器（Enter 换行、点「发送」提交），`＋` 打开文件选择器（只读目录浏览），选中后上传并发送；演示模式不发送附件
+- 附件气泡显示文件名、大小和图片缩略图；点击图片附件打开大图预览，非图片附件或预览里的「保存」把原文件（或解密后的原文件）存到 `~/Downloads`，同名自动加序号
+- **右键消息**打开菜单：回复、编辑、撤回、👍 回应、复制文本、打开/保存附件；撤回与编辑会在服务端成功后立即更新本地行
+- 气泡渲染 `m.in_reply_to` 引用块、「已编辑」标记、`m.annotation` 表情胶囊；`org.matrix.custom.html` 会被压平成纯文本（保留换行、去掉标签、解码实体）
+- 滚到最旧一条时自动用 `/messages` 向前翻页，视口位置保持不变；`/sync` 的 `limited` 时间线会用 `prev_batch` 补齐 gap
+- 右栏可以置顶会话、开关消息通知、标记已读（置顶写 `m.tag`，免打扰写 push rules，都会同步到服务端且失败回滚）；底部四个按钮打开**搜索消息 / 房间与成员 / 账号 / 端到端加密**
+- 房间工具支持创建房间、创建加密房间、发起私聊（同时写 `m.direct`）、加入房间/别名、浏览公开房间目录、邀请成员、查看精确成员列表、改房间名、离开房间
+- 加密工具列出本账号设备与信任状态，可生成交叉签名、导出/导入恢复密钥、导出/导入密钥种子、从线上密钥备份恢复历史会话密钥
+- 账号工具列出已保存账号并切换（切换会带 `-account` 重启进程，每个账号有独立会话、历史和加密状态），也可登出当前账号
+- 快捷键：`Ctrl+F` 搜索、`Ctrl+K` 房间工具、`Esc` 关闭浮层；点浮层外的遮罩也能关闭
+- 新消息会发桌面通知（macOS 用 `osascript`，其它平台降级为应用内 toast）；私聊标题懒加载对方 presence
 - 中间右上角 `⋯` 可以收起/展开右栏；窗口窄于 1040 时右栏自动收起
 - 底部状态栏显示连接状态（演示 / 已连接 / 连接中断 / 连接中）
 
 ## 目录结构
 
 ```
-main.go              参数、登录、会话保存、启动窗口、加密初始化
+main.go              参数、登录、会话保存、多账号、启动窗口、加密初始化
 Makefile             固化 -tags goolm 的构建/测试命令
 matrix/
   client.go          Matrix Client-Server API 的一个小子集
+  api.go             历史、房间管理、account_data、push rules、目录、presence 等端点
+  relations.go       回复/编辑/表情的 content 构造与加密事件通道
+  actions.go         Session 动作：回溯、房间、标记、typing、登出
+  accounts.go        多账号账本与会话文件命名
   media.go           mxc 解析、媒体上传/下载、认证媒体端点回退
   attachment.go      附件发送、附件下载与解密
   crypto.go          Olm/Megolm 状态机、事件加解密、房间状态
+  crypto_extra.go    交叉签名、SSSS 恢复密钥、密钥备份、密钥请求
   cryptostore.go     加密状态的 pickle 持久化（纯文件，0600）
+  persist.go         本地消息历史落盘（原子写，0600）
   model.go           协议无关的数据结构（Room / Message / Attachment / State）
   store.go           线程安全状态、/sync 折叠、乐观发送、未读、解密钩子
+  store_extra.go     富事件折叠、历史合并、搜索、恢复、持久化节流
   session.go         /sync 长轮询、退避重试、发送与已读
   demo.go            离线示例数据（走同一条 ApplySync 路径）
 panel/
-  view.go            widget 树、布局、选择与滚动状态
+  view.go            widget 树、布局、选择与滚动状态、快捷键
   surface.go         自定义绘制：圆角、气泡、头像、文字换行
-  media_ui.go        附件卡片、缩略图纹理、气泡命中、下载保存
+  overlay.go         统一浮层框架（菜单/搜索/房间/账号/加密/预览/多行编辑）
+  overlay_actions.go 浮层动作与房间、消息操作
+  accounts_ui.go     账号切换 UI
+  crypto_ui.go       设备与密钥工具 UI
+  notify.go          新消息桌面通知
+  history_ui.go      滚动到顶时翻页与视口补偿
+  richtext.go        HTML 压平、mxc 头像纹理
+  media_ui.go        附件卡片、纹理缓存、气泡命中、下载保存
   picker_ui.go       文件选择器浮层
   files.go           只读目录源、下载路径防覆盖
   roomlist.go        左栏会话列表
   conversation.go    中间气泡流
-  detail.go          右栏详情与动作
+  detail.go          右栏详情、动作与工具入口
   theme.go           配色与时间格式化
   visual_test.go     离屏真实渲染 + 截图
   interaction_test.go 滚动、按钮命中区域等交互回归
 ```
 
-界面不是在 GoUI 里加控件，而是用它的 `widget.Base` / `render.CommandBuffer` / `TextRenderer` 写了三个自定义 surface，再用 `SetLayout` 精确摆放。这样气泡、圆角头像、未读胶囊这些 Telegram 特有的材质能用库本身的字体度量、裁剪和 z-order，不会和内置控件打架。
+界面不是在 GoUI 里加控件，而是用它的 `widget.Base` / `render.CommandBuffer` / `TextRenderer` 写了三个自定义 surface，再用 `SetLayout` 精确摆放。浮层沿用同一模式：自定义 surface 画框架和列表，库控件（`Input` / `TextArea` / `FilePicker` / `Button`）只负责输入与焦点。这样气泡、圆角头像、未读胶囊这些 Telegram 特有的材质能用库本身的字体度量、裁剪和 z-order，不会和内置控件打架。
 
 字体管线默认用灰度覆盖率图集；加 `-sdf` 时字体引擎改生成 SDF 距离场，图集在写入纹理前解码回覆盖率，所以 Metal / Vulkan / GL / DX / Godot 共用同一套文字着色器，不需要为每个后端准备第二套 shader。两种格式必须一致配置，不一致时启动会直接报错而不是画出糊字。
 
@@ -132,16 +158,22 @@ make build
 
 测试还会检查三个栏都不是空白、`computeFrame` 在各尺寸下不产生负宽度、气泡底部锚定正确、滚轮方向和按钮命中区域正确。
 
+`-race` 下 macOS AppKit 偶发报「NSWindow 只能在主线程实例化」，这是测试窗口在非主线程创建时的平台限制，重跑一次即可；新增的纯状态测试不创建窗口，避免放大这个偶发问题。
+
 ## 现在涵盖的 Matrix 能力
 
-`/login`、`/account/whoami`、`/sync`（join / invite / leave、state、timeline、typing、未读计数、account_data 的 `m.direct`、`to_device`、`device_lists`、一次性密钥计数）、
-`/rooms/{roomId}/send/{eventType}/{txnId}`、`/joined_rooms`、`/read_markers`、`/keys/*`、`/sendToDevice`、`/_matrix/media/v3/upload`、`/_matrix/client/v1/media/download|thumbnail`。
+`/login`（含 `/login` flows 探测）、`/account/whoami`、`/logout`、`/sync`（join / invite / leave、state、timeline、typing、未读计数、account_data 的 `m.direct`、`to_device`、`device_lists`、一次性密钥计数）、
+`/rooms/{roomId}/send/{eventType}/{txnId}`、`/rooms/{roomId}/messages|joined_members|invite|kick|leave|redact|state|typing|tags|read_markers`、
+`/createRoom`、`/join/{idOrAlias}`、`/publicRooms`、`/joined_rooms`、`/user/{userId}/account_data|rooms/.../account_data|tags`、`/pushrules/`、`/user_directory/search`、`/profile/{userId}`、`/presence/{userId}/status`、
+`/keys/*`、`/sendToDevice`、`/_matrix/media/v3/upload`、`/_matrix/client/v1/media/download|thumbnail`。
+
+事件类型：`m.text` / `m.image` / `m.file` / `m.audio` / `m.video` / `m.sticker`、`m.room.encrypted`、`m.room.message`、`m.room.encryption`、`m.reaction`、`m.room.redaction`、`m.replace` / `m.in_reply_to` / `m.annotation` 关系、`m.room_key_request`。
 
 `/sync` 的响应只解析需要的字段，状态由 `Store` 折叠成一份 detached 快照给 UI 读；网络 goroutine 和渲染线程互不持锁。几个容易踩坑的协议细节已经处理（多数是真 homeserver 上验证出来的）：
 
 - 每次轮询都带**同一个 filter**（限制 timeline、排除 presence 和 push rules），不能只在首次 sync 传，否则后续会悄悄切回服务端默认 filter。
 - **首次 `/sync` 必须是 `timeout=0` 的立即轮询**：带 `since` 为空的 30 秒长轮询会被服务端当成「等新事件」，只返回等待期间变化的房间，导致加密状态和成员缺失。
-- `m.direct` 是私聊唯一的持久标记：`is_direct` 创建参数不会由服务端保存，只有 account_data 会。
+- `m.direct` 是私聊唯一的持久标记：`is_direct` 创建参数不会由服务端保存，只有 account_data 会。创建私聊时由客户端合并写入。
 - typing 是只在变化时下发的 EDU，房间因别的原因出现在 `rooms.join` 时不能清掉上一次的「正在输入」。
 - `/sync` 回显通过 `unsigned.transaction_id` 和本地 txn id 去重；长轮询可能比 `/send` 响应更早收到回显，此时回显仍要作为正常消息渲染。
 - `M_LIMIT_EXCEEDED` 按 `retry_after_ms` 重试，发送复用同一个 txn id 保持幂等；`M_UNKNOWN_TOKEN` 停止轮询并提示重新登录。
@@ -150,21 +182,29 @@ make build
 
 ### 媒体
 
-`m.image` / `m.video` / `m.audio` / `m.file` 都能收发，事件里的 `url`、`file`（加密附件）、`info`、`filename`、缩略图都会解析。上传后乐观回显会替换成真实的附件元数据，因为 `/send` 回显会被事件 ID 去重、不会再走一遍解析。下载统一得到明文字节：加密附件用 `file` 里的 JWK/IV 解密并校验 SHA-256，加密缩略图用 `thumbnail_file` 里**独立**的密钥解密（不能复用原文件的密钥）。未启用 E2EE 时遇到加密附件会明确报错，不会把密文当明文保存。
+`m.image` / `m.video` / `m.audio` / `m.file` 都能收发，事件里的 `url`、`file`（加密附件）、`info`、`filename`、缩略图都会解析。上传后乐观回显会替换成真实的附件元数据，因为 `/send` 回显会被事件 ID 去重、不会再走一遍解析。下载统一得到明文字节：加密附件用 `file` 里的 JWK/IV 解密并校验 SHA-256，加密缩略图用 `thumbnail_file` 里**独立**的密钥解密（不能复用原文件的密钥）。未启用 E2EE 时遇到加密附件会明确报错，不会把密文当明文保存。图片缩略图、头像和大图预览共用一份有上限（64 张）的 GPU 纹理缓存，解码失败会记住而不是每帧重复下载。
+
+### 历史与本地状态
+
+`/messages` 按 `prev_batch` / `end` 分页，历史行解密后合并进 `Store` 并按时间排序、按事件 ID 去重；富事件（编辑、撤回、表情）在 `/sync` 和 `/messages` 上走同一套折叠逻辑。快照写入是原子替换且节流（默认 2 秒一次，退出时强制落盘），`since`、分页游标、房间标记都会一起保存。`-logout` 会撤销服务端令牌并清掉本地历史。
+
+置顶用 `m.favourite` 房间标签，免打扰用一条 `m.push_rules` override 规则；两者都先乐观更新本地行，服务端失败则回滚。精确成员数由 `/joined_members` 覆盖 `/sync` 的估算值。
 
 ### 端到端加密
 
-`m.megolm.v1.aes-sha2`：`/keys/upload|query|claim`、to-device `m.room_key`、设备列表变更、出站 Megolm 会话共享、事件加解密都已接通。加密房间的文本和附件都先加密再发送（附件密文上传、明文事件封进 `m.room.encrypted`），收到的加密事件在折叠进 `Store` **之前**解密，复用普通消息的渲染路径。密钥材料 pickle 后落盘，重启可继续解密；解密失败显示明确占位而不是空白气泡。
+`m.megolm.v1.aes-sha2`：`/keys/upload|query|claim`、to-device `m.room_key`、设备列表变更、出站 Megolm 会话共享、事件加解密都已接通。加密房间的文本、附件、回复、编辑和表情都先加密再发送（附件密文上传、明文事件封进 `m.room.encrypted`），收到的加密事件在折叠进 `Store` **之前**解密，复用普通消息的渲染路径。密钥材料 pickle 后落盘，重启可继续解密；解密失败显示明确占位而不是空白气泡。
 
-`matrix/crypto.go` 是唯一知道加密的模块；`Store` 只暴露一个 decryptor 钩子，`Session` 只在发送时判断房间是否加密。加密房间状态、成员和设备共享列表由 `/sync` 的 state 与 timeline 共同维护（lazy_load_members 下成员事件常常只在 timeline 出现）。
+进阶能力：解密缺会话时会在 store 锁释放后向本账号其它设备发 `m.room_key_request`（mautrix 已在 `ProcessSyncResponse` 里处理收到的请求并按信任策略回应）；可以生成并发布交叉签名密钥（需要 UIA 时用本次进程内存里的密码，不落盘）、导出/导入 SSSS 恢复密钥与密钥种子、从线上密钥备份恢复历史 Megolm 会话、查看设备信任状态。恢复密钥只保存在内存，不写入磁盘。
+
+`matrix/crypto.go` 与 `crypto_extra.go` 是唯一知道加密的模块；`Store` 只暴露一个 decryptor 钩子，`Session` 只在发送时判断房间是否加密。加密房间状态、成员和设备共享列表由 `/sync` 的 state 与 timeline 共同维护（lazy_load_members 下成员事件常常只在 timeline 出现）。
 
 ## 用真实 homeserver 联调
 
-`matrix/integration_test.go` 跑基础链路；`matrix/real_features_test.go` 跑加密房间 + 媒体的完整链路（创建加密房间 → 两设备密钥交换 → 加密文本 → 线上确认为密文 → 加密附件 → 明文附件 → 重启密钥后仍能解密）。两者默认跳过，指向可丢弃的测试服务器即可：
+`matrix/integration_test.go` 跑基础链路；`matrix/real_features_test.go` 跑加密房间 + 媒体的完整链路（创建加密房间 → 两设备密钥交换 → 加密文本 → 线上确认为密文 → 加密附件 → 明文附件 → 重启密钥后仍能解密），以及 `TestRealCrossSigning`（UIA 交叉签名 → 恢复密钥导入 → 密钥种子导出导入 → 设备信任列表）。默认全部跳过，指向可丢弃的测试服务器即可：
 
 ```bash
 MATRIX_TEST_HOMESERVER=http://example.internal:8008 \
-MATRIX_TEST_USER=some-user MATRIX_TEST_PASSWORD=some-password \
+MATRIX_TEST_TOKEN=<token> \
 go test -tags goolm ./matrix -run TestRealHomeserver -v
 
 # 用一对 token，或一对 用户名/密码；state 目录按 device_id 分，可复用，
@@ -172,15 +212,20 @@ go test -tags goolm ./matrix -run TestRealHomeserver -v
 MATRIX_TEST_HOMESERVER=http://example.internal:8008 \
 MATRIX_TEST_TOKEN_A=<token-a> MATRIX_TEST_TOKEN_B=<token-b> \
 MATRIX_TEST_STATE_DIR=/tmp/matrix-e2ee-state \
-go test -tags goolm ./matrix -run TestRealMediaAndE2EE -v
+go test -tags goolm ./matrix -run 'TestRealMediaAndE2EE|TestRealCrossSigning' -v
+
+# 交叉签名的发布步骤在部分服务端需要 UIA，补上 A 的密码
+MATRIX_TEST_PASSWORD_A=<password-a> ...
 ```
 
 基础链路也可以设 `MATRIX_TEST_TOKEN` 复用已有设备直登，避免共享测试服务器反复 `/login` 触发限流；登录本身会按 `retry_after_ms` 重试。测试里的建房间/加入会按 `retry_after_ms` 重试，但同一对设备短时间内反复跑仍会耗尽 Synapse 的房间创建配额，这种情况下换一对新设备或可丢弃的服务器即可。
 
-## 暂时没做
+## 剩余边界
 
-交叉签名与设备验证 UI、密钥备份 / SSSS 恢复、密钥导出导入、房间目录与邀请/加入、消息编辑与撤回、reactions、推送、多账号、消息本地持久化与全文搜索、`/messages` 回溯 timeline gap。断线时靠 `/sync` 的 `since` 续传，重启后不会保留历史消息（但加密密钥会保留）。
-
-成员数和 display name 只来自 `/sync` 里看得见的 `m.room.member` 事件；timeline 有 limit 30，所以老成员可能没被计入，需要精确人数时得补 `/joined_members`。
-
-演示模式的示例会话和自动回复只是为了看布局，不代表真实服务器行为。
+- 没有交互式设备验证（SAS/emoji）与「验证某台设备」的 UI；信任状态只读展示。
+- 没有密钥备份的**写入**端（能下载并导入，不会自动上传新会话密钥到备份）。
+- 富文本只做 HTML → 纯文本压平，不渲染多样式文字、内联图片、代码块或可点击链接。
+- 没有音视频内嵌播放、上传进度/取消、粘贴或拖拽发送；点击附件一律预览或保存到 `~/Downloads`。
+- 没有线程（thread）、推送规则编辑 UI、消息本地全文索引（搜索是内存里对已保留行的扫描）、消息本地加密存储。
+- 没有编辑历史版本查看、撤回原因展示、read receipt 头像列表、房间目录分页。
+- 演示模式的示例会话和自动回复只是为了看布局，不代表真实服务器行为。

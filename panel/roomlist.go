@@ -69,7 +69,7 @@ func (c *Controller) drawRoomRow(p *painter, r matrix.Room, width, y float32, ho
 		fg, sub = light.accentText, uimath.ColorHex("#E8F2FF")
 	}
 	ax, ay := inset+12, y+12
-	p.circle(ax, ay, avatarSm, avatarColor(r.ID), matrix.Initials(r.Name), 17)
+	c.drawAvatar(p, ax, ay, avatarSm, r.Avatar, r.Name, 17)
 
 	tx := ax + avatarSm + 14
 	nameSize := float32(13.5)

@@ -95,45 +95,40 @@ func thumbURI(a *matrix.Attachment) string {
 	return a.URI
 }
 
-// thumbnailTexture consumes bytes downloaded by a background goroutine and
+// textureForURI consumes bytes downloaded by a background goroutine and
 // creates the GPU texture once, or starts the fetch if nothing is in flight.
-func (c *Controller) thumbnailTexture(p *painter, a *matrix.Attachment) render.TextureHandle {
-	if a == nil || !isImageAttachment(a) {
+// The same bounded cache serves bubble thumbnails, the image viewer and room
+// avatars; a decode failure is remembered so no frame re-downloads forever.
+func (c *Controller) textureForURI(p *painter, key string, a *matrix.Attachment, thumbnail bool) render.TextureHandle {
+	if key == "" || a == nil {
 		return render.InvalidTexture
 	}
-	uri := thumbURI(a)
-	if uri == "" {
-		return render.InvalidTexture
-	}
-	if tex := c.thumbs[uri]; tex != render.InvalidTexture {
+	if tex := c.thumbs[key]; tex != render.InvalidTexture {
 		return tex
 	}
 	c.thumbMu.Lock()
-	if c.thumbFailed[uri] {
+	if c.thumbFailed[key] {
 		c.thumbMu.Unlock()
 		return render.InvalidTexture
 	}
-	data, ready := c.thumbBytes[uri]
-	loading := c.thumbLoading[uri]
+	data, ready := c.thumbBytes[key]
+	loading := c.thumbLoading[key]
 	if !ready && !loading {
-		c.thumbLoading[uri] = true
+		c.thumbLoading[key] = true
 	}
 	c.thumbMu.Unlock()
 	if !ready {
 		if !loading && c.session != nil {
-			msg := matrix.Message{Attachment: a}
-			go c.fetchThumbnail(uri, msg)
+			go c.fetchBytes(key, a, thumbnail)
 		}
 		return render.InvalidTexture
 	}
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		// Remember the failure instead of deleting the cache entry: without
-		// this, every frame would re-download a non-image payload forever.
 		c.thumbMu.Lock()
-		delete(c.thumbBytes, uri)
-		delete(c.thumbLoading, uri)
-		c.thumbFailed[uri] = true
+		delete(c.thumbBytes, key)
+		delete(c.thumbLoading, key)
+		c.thumbFailed[key] = true
 		c.thumbMu.Unlock()
 		return render.InvalidTexture
 	}
@@ -154,10 +149,8 @@ func (c *Controller) thumbnailTexture(p *painter, a *matrix.Attachment) render.T
 		p.cfg.Backend.DestroyTexture(tex)
 		return render.InvalidTexture
 	}
-	c.thumbs[uri] = tex
-	c.thumbOrder = append(c.thumbOrder, uri)
-	// Bound GPU memory: old thumbnails are recreated on demand from the
-	// byte cache if their bubble scrolls back into view.
+	c.thumbs[key] = tex
+	c.thumbOrder = append(c.thumbOrder, key)
 	for len(c.thumbOrder) > maxTextures {
 		oldest := c.thumbOrder[0]
 		c.thumbOrder = c.thumbOrder[1:]
@@ -169,19 +162,46 @@ func (c *Controller) thumbnailTexture(p *painter, a *matrix.Attachment) render.T
 	return tex
 }
 
-func (c *Controller) fetchThumbnail(uri string, msg matrix.Message) {
+func (c *Controller) thumbnailTexture(p *painter, a *matrix.Attachment) render.TextureHandle {
+	if a == nil || !isImageAttachment(a) {
+		return render.InvalidTexture
+	}
+	return c.textureForURI(p, thumbURI(a), a, true)
+}
+
+// textureFor serves the image viewer: full=true decodes the original file,
+// while the bubble path always uses the smaller thumbnail payload.
+func (c *Controller) textureFor(a *matrix.Attachment, full bool, p *painter) render.TextureHandle {
+	if a == nil || !isImageAttachment(a) {
+		return render.InvalidTexture
+	}
+	key := thumbURI(a)
+	if full {
+		if a.URI == "" {
+			return render.InvalidTexture
+		}
+		key = "full:" + a.URI
+	}
+	return c.textureForURI(p, key, a, !full)
+}
+
+func (c *Controller) fetchBytes(key string, a *matrix.Attachment, thumbnail bool) {
 	var data []byte
 	if c.session != nil {
-		got, _, err := c.session.FetchAttachment(c.ctx, msg, msg.Attachment.ThumbnailURI != "")
+		thumb := thumbnail && a.ThumbnailURI != ""
+		got, _, err := c.session.FetchAttachment(c.ctx, matrix.Message{Attachment: a}, thumb)
 		if err == nil {
 			data = got
 		}
 	}
 	c.thumbMu.Lock()
 	if len(data) > 0 {
-		c.thumbBytes[uri] = data
+		c.thumbBytes[key] = data
 	}
-	c.thumbLoading[uri] = false
+	c.thumbLoading[key] = false
+	if len(data) == 0 {
+		c.thumbFailed[key] = true
+	}
 	c.thumbMu.Unlock()
 	c.tree.MarkDirty(c.tree.Root())
 }

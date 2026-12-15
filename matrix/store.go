@@ -12,7 +12,7 @@ import (
 var timeNowMS = func() int64 { return time.Now().UnixMilli() }
 
 const (
-	maxMessagesPerRoom = 300
+	maxMessagesPerRoom = 2000
 	// seen grows with every event ever folded into the store. Once it gets
 	// large it is rebuilt from the retained messages, which is bounded by
 	// maxMessagesPerRoom * number of rooms.
@@ -37,6 +37,12 @@ type Store struct {
 	connected   bool
 	lastErr     string
 	changed     chan struct{}
+	// history holds the next /messages `from` token per room, populated by
+	// timeline gaps and refined by each pagination page.
+	history     map[string]string
+	persister   *Persister
+	persistMu   sync.Mutex
+	lastPersist time.Time
 	// decrypt is installed by the crypto layer. It turns m.room.encrypted
 	// into the cleartext event before the normal render path sees it.
 	decrypt func(roomID string, ev Event) (Event, bool)
@@ -49,6 +55,7 @@ func NewStore() *Store {
 		members:     make(map[string]map[string]bool),
 		directRooms: make(map[string]bool),
 		seen:        make(map[string]bool),
+		history:     make(map[string]string),
 		changed:     make(chan struct{}, 1),
 	}
 }
@@ -99,6 +106,10 @@ func (s *Store) Snapshot() State {
 		LastError: s.lastErr, Since: s.since,
 		Rooms:    make([]Room, len(s.rooms)),
 		Messages: make(map[string][]Message, len(s.messages)),
+		History:  make(map[string]string, len(s.history)),
+	}
+	for k, v := range s.history {
+		out.History[k] = v
 	}
 	for i, r := range s.rooms {
 		// Clone before assigning: Room carries a slice and a map, so a plain
@@ -116,6 +127,13 @@ func (s *Store) Snapshot() State {
 				clone.EncryptedFile = cloneAnyMap(a.EncryptedFile)
 				clone.ThumbnailFile = cloneAnyMap(a.ThumbnailFile)
 				rows[i].Attachment = &clone
+			}
+			if len(rows[i].Reactions) > 0 {
+				r := make(map[string]int, len(rows[i].Reactions))
+				for k, v := range rows[i].Reactions {
+					r[k] = v
+				}
+				rows[i].Reactions = r
 			}
 		}
 		out.Messages[id] = rows
@@ -385,11 +403,24 @@ func (s *Store) appendEvent(id string, r *Room, names map[string]string, ev Even
 			}
 		}
 	}
+	// Relations and redactions mutate an existing row instead of adding one.
+	// The relation event's own ID still goes into `seen` so a replay from
+	// /sync and /messages cannot apply the same reaction twice.
+	if action := richEventAction(ev); action != nil {
+		s.applyRichEventLocked(id, ev.EventID, action)
+		return
+	}
+	rel := ParseRelation(ev.Content)
 	msg, ok := eventMessage(ev, names, s.userID)
 	if !ok {
 		return
 	}
 	msg.RoomID = id
+	if rel.Type == relInReplyTo && rel.EventID != "" {
+		msg.ReplyTo = rel.EventID
+	}
+	msg.Format, _ = ev.Content["format"].(string)
+	msg.Formatted, _ = ev.Content["formatted_body"].(string)
 	key := msg.ID
 	if key == "" {
 		key = id + "\x00" + msg.TxnID

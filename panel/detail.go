@@ -2,8 +2,6 @@ package panel
 
 import (
 	uimath "github.com/kasuganosora/ui/math"
-
-	"matrix-client/matrix"
 )
 
 const detailRowH = 42
@@ -32,7 +30,7 @@ func (c *Controller) drawDetail(p *painter, b uimath.Rect) {
 	if size > b.Width-60 {
 		size = b.Width - 60
 	}
-	p.circle(center-size/2, b.Y+28, size, avatarColor(r.ID), matrix.Initials(r.Name), 30)
+	c.drawAvatar(p, center-size/2, b.Y+28, size, r.Avatar, r.Name, 30)
 	p.text(p.truncate(r.Name, 16, b.Width-40), center-p.measure(p.truncate(r.Name, 16, b.Width-40), 16)/2,
 		b.Y+142, 16, 0, light.text, zText)
 	id := p.truncate(r.ID, 11, b.Width-40)
@@ -59,8 +57,43 @@ func (c *Controller) drawDetail(p *painter, b uimath.Rect) {
 	c.detailToggle(p, b, &y, "消息通知", !r.Muted, actionMute)
 	c.detailButton(p, b, &y, "标记已读", actionRead)
 
+	c.drawDetailTools(p, b)
 	foot := "Matrix · " + c.status
 	p.text(p.truncate(foot, 10, b.Width-32), b.X+16, b.Height-32, 10, b.Width-32, light.muted, zText)
+}
+
+var detailTools = []struct{ key, label string }{
+	{"search", "搜索"}, {"rooms", "房间"}, {"accounts", "账号"}, {"crypto", "加密"},
+}
+
+func (c *Controller) detailToolRect(b uimath.Rect, i int) uimath.Rect {
+	w := (b.Width - 32 - 3*6) / 4
+	return uimath.NewRect(b.X+16+float32(i)*(w+6), b.Height-72, w, 30)
+}
+
+func (c *Controller) drawDetailTools(p *painter, b uimath.Rect) {
+	for i, tool := range detailTools {
+		r := c.detailToolRect(b, i)
+		p.rect(r, light.hover, 8, zFill)
+		p.text(tool.label, r.X+8, r.Y+8, 11, r.Width-16, light.accent, zText)
+	}
+}
+
+func (c *Controller) openTool(key string) {
+	switch key {
+	case "search":
+		c.ovInput = ""
+		c.openOverlay(ovSearch, "搜索消息")
+	case "rooms":
+		c.ovInput = ""
+		c.openOverlay(ovRooms, "房间与成员")
+	case "accounts":
+		c.ovInput = ""
+		c.openOverlay(ovAccounts, "账号")
+	case "crypto":
+		c.ovInput = ""
+		c.openOverlay(ovCrypto, "端到端加密")
+	}
 }
 
 func (c *Controller) detailInfo(p *painter, b uimath.Rect, y *float32, key, value string) {
@@ -100,6 +133,13 @@ func (c *Controller) clickDetail(x, y float32) {
 	if !ok {
 		return
 	}
+	b2 := uimath.NewRect(c.width-c.frame.rightW, 0, c.frame.rightW, c.height)
+	for i, tool := range detailTools {
+		if inRect(x, y, c.detailToolRect(b2, i)) {
+			c.openTool(tool.key)
+			return
+		}
+	}
 	// Geometry mirrors drawDetail; keeping the hit regions here avoids a
 	// whole widget tree for three static actions.
 	y0 := b.Y + 206 + 14
@@ -118,15 +158,37 @@ func (c *Controller) clickDetail(x, y float32) {
 	rel := y - actionY
 	switch {
 	case rel >= 0 && rel < detailRowH:
-		on := !r.Pinned
-		c.store.SetRoomFlag(r.ID, &on, nil)
+		c.setPinned(r.ID, !r.Pinned)
 	case rel >= detailRowH && rel < 2*detailRowH:
-		muted := !r.Muted
-		c.store.SetRoomFlag(r.ID, nil, &muted)
+		c.setMuted(r.ID, !r.Muted)
 	case rel >= 2*detailRowH && rel < 2*detailRowH+44:
 		c.markRoomRead(r.ID)
 	default:
 		return
+	}
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+func (c *Controller) setPinned(roomID string, on bool) {
+	c.store.SetRoomFlag(roomID, &on, nil)
+	if c.session != nil {
+		go func() {
+			if err := c.session.SetPinned(c.ctx, roomID, on); err != nil {
+				c.showToast("置顶未同步：" + err.Error())
+			}
+		}()
+	}
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+func (c *Controller) setMuted(roomID string, muted bool) {
+	c.store.SetRoomFlag(roomID, nil, &muted)
+	if c.session != nil {
+		go func() {
+			if err := c.session.SetMuted(c.ctx, roomID, muted); err != nil {
+				c.showToast("免打扰未同步：" + err.Error())
+			}
+		}()
 	}
 	c.tree.MarkDirty(c.tree.Root())
 }

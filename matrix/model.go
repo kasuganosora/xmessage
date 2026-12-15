@@ -5,6 +5,7 @@
 package matrix
 
 import (
+	"sort"
 	"strings"
 	"time"
 )
@@ -65,7 +66,26 @@ type Message struct {
 	Pending    bool // optimistic local echo before the server acknowledges
 	Failed     bool
 	TxnID      string
-	Attachment *Attachment // nil for non-media events
+	Attachment *Attachment    // nil for non-media events
+	ReplyTo    string         // event ID quoted by an m.in_reply_to relation
+	Edited     bool           // this row was replaced by an m.replace relation
+	Redacted   bool           // this row was redacted
+	Reactions  map[string]int // annotation key -> number of reactions
+	Format     string         // org.matrix.custom.html when Formatted is set
+	Formatted  string         // sanitized-by-the-renderer HTML body
+}
+
+// ReactionKeys returns annotation keys in a stable order for rendering.
+func (m Message) ReactionKeys() []string {
+	if len(m.Reactions) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m.Reactions))
+	for k := range m.Reactions {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // State is a detached snapshot for the UI.rooms and messages are copies, so a
@@ -78,6 +98,7 @@ type State struct {
 	Since     string
 	Rooms     []Room
 	Messages  map[string][]Message
+	History   map[string]string // room ID -> next /messages pagination token
 }
 
 // SenderLabel returns a short human name for a Matrix user ID. Room-level

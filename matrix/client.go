@@ -34,6 +34,9 @@ type Client struct {
 	Token    string
 	UserID   string
 	DeviceID string // needed to address this device's Olm account
+	// Password is kept in memory only for UIA flows (cross-signing setup).
+	// It is never written to the session file or any log.
+	Password string
 	HTTP     *http.Client
 	// SyncTimeout is the long-poll timeout for incremental syncs. The
 	// initial sync always uses an immediate poll to get full room state.
@@ -195,8 +198,10 @@ type Event struct {
 	StateKey       *string        `json:"state_key"`
 	OriginServerTS int64          `json:"origin_server_ts"`
 	Content        map[string]any `json:"content"`
+	Redacts        string         `json:"redacts"` // top-level redaction target (newer spec)
 	Unsigned       struct {
 		TransactionID string `json:"transaction_id"`
+		Redacts       string `json:"redacts"`
 	} `json:"unsigned"`
 }
 
