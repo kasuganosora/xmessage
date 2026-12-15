@@ -299,8 +299,13 @@ func (c *Controller) markRoomRead(id string) {
 	}
 	msgs := c.messages[id]
 	last := ""
-	if len(msgs) > 0 {
-		last = msgs[len(msgs)-1].ID
+	// Only a real server event ID can be used as a read marker; the last row
+	// may still be an optimistic local: echo while /send is in flight.
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if strings.HasPrefix(msgs[i].ID, "$") {
+			last = msgs[i].ID
+			break
+		}
 	}
 	// Session.MarkRead clears the local badge and then moves the server marker.
 	go c.session.MarkRead(c.ctx, id, last)

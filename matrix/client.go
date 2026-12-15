@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,18 @@ import (
 )
 
 const apiPrefix = "/_matrix/client/v3"
+
+// syncFilter is sent with every /sync request. A filter is per request, not
+// per session: sending it only on the initial sync silently switches to the
+// server's default filter afterwards (different timeline limit, no lazy
+// member loading, full presence/account_data). Keep one filter for both.
+// Presence and push rules are explicitly excluded because this client does
+// not render them and they can dominate the initial payload.
+const syncFilter = `{"presence":{"not_types":["m.presence"]},` +
+	`"account_data":{"not_types":["m.push_rules"]},` +
+	`"room":{"timeline":{"limit":30},"state":{"lazy_load_members":true}}}`
+
+const maxSendRetries = 4
 
 // Client is a thin, dependency-free Matrix Client-Server API transport.
 // All calls take a context so the sync loop can be cancelled cleanly.
@@ -46,9 +59,10 @@ func NewClient(server string, hc *http.Client) (*Client, error) {
 
 // MatrixError is the JSON error body returned by a homeserver.
 type MatrixError struct {
-	Code   string `json:"errcode"`
-	Reason string `json:"error"`
-	Status int    `json:"-"`
+	Code         string `json:"errcode"`
+	Reason       string `json:"error"`
+	RetryAfterMS int    `json:"retry_after_ms"`
+	Status       int    `json:"-"`
 }
 
 func (e *MatrixError) Error() string {
@@ -184,8 +198,11 @@ type JoinedRoom struct {
 
 // SyncResponse is the subset of /sync the client consumes.
 type SyncResponse struct {
-	NextBatch string `json:"next_batch"`
-	Rooms     struct {
+	NextBatch   string `json:"next_batch"`
+	AccountData struct {
+		Events []json.RawMessage `json:"events"`
+	} `json:"account_data"`
+	Rooms struct {
 		Join   map[string]JoinedRoom `json:"join"`
 		Invite map[string]struct {
 			State struct {
@@ -197,13 +214,13 @@ type SyncResponse struct {
 }
 
 // Sync performs one long poll. An empty since triggers an initial (fast)
-// sync; the filter keeps the initial payload bounded on large accounts.
+// sync; the same filter is applied on every poll so the server's view of
+// this session stays consistent.
 func (c *Client) Sync(ctx context.Context, since string) (*SyncResponse, error) {
 	q := url.Values{}
 	q.Set("timeout", "30000")
-	if since == "" {
-		q.Set("filter", `{"room":{"timeline":{"limit":30},"state":{"lazy_load_members":true}}}`)
-	} else {
+	q.Set("filter", syncFilter)
+	if since != "" {
 		q.Set("since", since)
 	}
 	var out SyncResponse
@@ -216,20 +233,38 @@ func (c *Client) Sync(ctx context.Context, since string) (*SyncResponse, error) 
 	return &out, nil
 }
 
-// Send puts an m.room.message event. txnID must be stable across retries.
+// Send puts an m.room.message event. txnID is kept stable across retries,
+// which makes a retry of a rate-limited send idempotent: the homeserver
+// returns the same event_id instead of inserting a duplicate message.
 func (c *Client) Send(ctx context.Context, roomID, body, txnID string) (string, error) {
-	var out struct {
-		EventID string `json:"event_id"`
-	}
 	path := apiPrefix + "/rooms/" + url.PathEscape(roomID) +
 		"/send/m.room.message/" + url.PathEscape(txnID)
-	err := c.do(ctx, http.MethodPut, path, map[string]any{
-		"msgtype": "m.text", "body": body,
-	}, &out)
-	if err != nil {
-		return "", err
+	payload := map[string]any{"msgtype": "m.text", "body": body}
+	for attempt := 0; ; attempt++ {
+		var out struct {
+			EventID string `json:"event_id"`
+		}
+		err := c.do(ctx, http.MethodPut, path, payload, &out)
+		if err == nil {
+			return out.EventID, nil
+		}
+		var me *MatrixError
+		if attempt >= maxSendRetries || !errors.As(err, &me) || me.Code != "M_LIMIT_EXCEEDED" {
+			return "", err
+		}
+		wait := time.Duration(me.RetryAfterMS) * time.Millisecond
+		if wait <= 0 {
+			wait = 500 * time.Millisecond
+		}
+		if wait > 5*time.Second {
+			wait = 5 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(wait):
+		}
 	}
-	return out.EventID, nil
 }
 
 // JoinedRooms is used once after login when the initial /sync is empty.
@@ -243,9 +278,11 @@ func (c *Client) JoinedRooms(ctx context.Context) ([]string, error) {
 	return out.Rooms, nil
 }
 
-// MarkRead moves the read marker and receipt to eventID.
+// MarkRead moves the read marker and receipt to eventID. Optimistic local
+// echoes have synthetic IDs that the homeserver cannot resolve (M_UNKNOWN),
+// so they are skipped rather than sending a guaranteed-to-fail request.
 func (c *Client) MarkRead(ctx context.Context, roomID, eventID string) error {
-	if eventID == "" {
+	if eventID == "" || strings.HasPrefix(eventID, "local:") {
 		return nil
 	}
 	return c.do(ctx, http.MethodPost, apiPrefix+"/rooms/"+url.PathEscape(roomID)+"/read_markers",

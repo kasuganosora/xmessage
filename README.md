@@ -117,13 +117,32 @@ go build ./...
 
 ## 现在涵盖的 Matrix 能力
 
-`/login`、`/account/whoami`、`/sync`（join / invite / leave、state、timeline、typing、未读计数）、
+`/login`、`/account/whoami`、`/sync`（join / invite / leave、state、timeline、typing、未读计数、account_data 的 `m.direct`）、
 `/rooms/{roomId}/send/m.room.message/{txnId}`、`/joined_rooms`、`/read_markers`。
 
-`/sync` 的响应只解析需要的字段，状态由 `Store` 折叠成一份 detached 快照给 UI 读；网络 goroutine 和渲染线程互不持锁。`/sync` 回显通过 `unsigned.transaction_id` 和本地 txn id 去重，乐观消息不会重复出现。
+`/sync` 的响应只解析需要的字段，状态由 `Store` 折叠成一份 detached 快照给 UI 读；网络 goroutine 和渲染线程互不持锁。几个容易踩坑的协议细节已经处理：
+
+- 每次轮询都带**同一个 filter**（限制 timeline、排除 presence 和 push rules），不能只在首次 sync 传，否则后续会悄悄切回服务端默认 filter。
+- `m.direct` 是私聊唯一的持久标记：`is_direct` 创建参数不会由服务端保存，只有 account_data 会。
+- typing 是只在变化时下发的 EDU，房间因别的原因出现在 `rooms.join` 时不能清掉上一次的「正在输入」。
+- `/sync` 回显通过 `unsigned.transaction_id` 和本地 txn id 去重；长轮询可能比 `/send` 响应更早收到回显，此时回显仍要作为正常消息渲染。
+- `M_LIMIT_EXCEEDED` 按 `retry_after_ms` 重试，发送复用同一个 txn id 保持幂等；`M_UNKNOWN_TOKEN` 停止轮询并提示重新登录。
+- 已读标记只使用服务端事件 ID，乐观的 `local:` 行不会发出必失败的请求。
+
+## 用真实 homeserver 联调
+
+`matrix/integration_test.go` 默认跳过；指向一个可丢弃的测试服务器即可跑完整链路（登录 → 两次 sync → 发送 → 回显去重 → joined_rooms → read_markers）：
+
+```bash
+MATRIX_TEST_HOMESERVER=http://127.0.0.1:8008 \
+MATRIX_TEST_USER=some-user MATRIX_TEST_PASSWORD=some-password \
+go test ./matrix -run TestRealHomeserver -v
+```
 
 ## 暂时没做
 
-端到端加密（加密房间只显示标识，不解密）、图片/文件收发与 mxc 下载、房间目录与邀请/加入、消息编辑与撤回、 reactions、推送、多账号、消息本地持久化与全文搜索。断线时靠 `/sync` 的 `since` 续传，重启后不会保留历史消息。
+端到端加密（加密房间只显示标识，不解密）、图片/文件收发与 mxc 下载、房间目录与邀请/加入、消息编辑与撤回、reactions、推送、多账号、消息本地持久化与全文搜索、`/messages` 回溯 timeline gap。断线时靠 `/sync` 的 `since` 续传，重启后不会保留历史消息。
+
+成员数和 display name 只来自 `/sync` 里看得见的 `m.room.member` 事件；timeline 有 limit 30，所以老成员可能没被计入，需要精确人数时得补 `/joined_members`。
 
 演示模式的示例会话和自动回复只是为了看布局，不代表真实服务器行为。

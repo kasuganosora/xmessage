@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -33,7 +34,25 @@ func (s *Session) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			var me *MatrixError
+			fatal := errors.As(err, &me) &&
+				(me.Code == "M_UNKNOWN_TOKEN" || me.Code == "M_MISSING_TOKEN")
+			if fatal {
+				s.Store.SetConnected(false, "令牌已失效，请重新登录")
+				return
+			}
 			s.Store.SetConnected(false, err.Error())
+			// M_LIMIT_EXCEEDED carries retry_after_ms; retrying sooner just
+			// earns another 429 and a longer exponential backoff.
+			if errors.As(err, &me) && me.RetryAfterMS > 0 {
+				wait := time.Duration(me.RetryAfterMS) * time.Millisecond
+				if wait > 10*time.Second {
+					wait = 10 * time.Second
+				}
+				if wait > backoff {
+					backoff = wait
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return
