@@ -1,0 +1,6 @@
+# WorkBuddy session artifacts (screenshot metadata, not project sources)
+*.miora
+
+# macOS / editor
+.DS_Store
+*.swp

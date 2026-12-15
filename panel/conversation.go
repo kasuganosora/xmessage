@@ -1,0 +1,280 @@
+package panel
+
+import (
+	uimath "github.com/kasuganosora/ui/math"
+
+	"matrix-client/matrix"
+)
+
+const (
+	msgFontSize  = 13.5
+	bubbleRadius = 12
+	maxBubbleW   = 440
+	dateChipH    = 26
+)
+
+type convBlock struct {
+	msg        *matrix.Message
+	date       string
+	h          float32
+	system     bool
+	showAuthor bool
+	lines      []string
+	bubbleW    float32
+	bubbleH    float32
+}
+
+// conversationBlocks is the single source of truth for message geometry:
+// Draw and the scroll bound both use it, so a wrapped line can never change
+// the visible content without changing the scrollbar range.
+func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock, float32) {
+	msgs := c.messages[c.selected]
+	avail := width * 0.68
+	if avail > maxBubbleW {
+		avail = maxBubbleW
+	}
+	if avail < 160 {
+		avail = 160
+	}
+	textW := avail - 22
+	var out []convBlock
+	var total float32
+	lastDay, lastSender := "", ""
+	var lastTS int64
+	for i := range msgs {
+		m := &msgs[i]
+		if day := matrix.DayKey(m.TS); day != "" && day != lastDay {
+			lastDay = day
+			out = append(out, convBlock{date: dateLabel(m.TS), h: dateChipH + 18})
+			total += dateChipH + 18
+		}
+		b := convBlock{msg: m}
+		switch m.Kind {
+		case "m.room.member", "m.room.name", "m.room.topic":
+			b.system = true
+			b.lines = p.wrap(m.Body, 11, width-80)
+			b.bubbleH = float32(len(b.lines))*p.lineHeight(11) + 10
+			b.h = b.bubbleH + 8
+		default:
+			b.lines = p.wrap(m.Body, msgFontSize, textW)
+			widest := float32(0)
+			for _, line := range b.lines {
+				if w := p.measure(line, msgFontSize); w > widest {
+					widest = w
+				}
+			}
+			meta := clockTime(m.TS)
+			if m.Mine {
+				meta += "  ✓✓"
+			}
+			metaW := p.measure(meta, 10) + 8
+			if metaW > widest {
+				widest = metaW
+			}
+			b.bubbleW = widest + 22
+			if b.bubbleW < 64 {
+				b.bubbleW = 64
+			}
+			b.bubbleH = float32(len(b.lines))*p.lineHeight(msgFontSize) + 12 + 15
+			gap := float32(10)
+			if m.Sender == lastSender && m.TS-lastTS < 5*60*1000 && m.TS >= lastTS {
+				gap = 3
+			} else if !m.Mine && !c.isDirect() {
+				b.showAuthor = true
+				b.h += 16
+			}
+			b.h += b.bubbleH + gap
+		}
+		lastSender, lastTS = m.Sender, m.TS
+		out = append(out, b)
+		total += b.h
+	}
+	return out, total
+}
+
+func (c *Controller) isDirect() bool {
+	r, ok := c.SelectedRoom()
+	return ok && r.Direct
+}
+
+func (c *Controller) conversationViewport() (float32, float32) {
+	return c.frame.headerH, c.frame.chatH - c.frame.headerH
+}
+
+func (c *Controller) maxChatScroll() float32 {
+	_, total := c.conversationBlocks(&painter{cfg: c.cfg}, c.frame.chatW)
+	_, h := c.conversationViewport()
+	return clampMax(total-h, 0)
+}
+
+func (c *Controller) drawChat(p *painter, b uimath.Rect) {
+	p.rect(b, light.chat, 0, zBack)
+	c.drawChatHeader(p, b)
+	viewTop := c.frame.headerH
+	viewH := b.Height - viewTop
+	if viewH <= 0 {
+		return
+	}
+	p.clip(uimath.NewRect(b.X, b.Y+viewTop, b.Width, viewH))
+	blocks, total := c.conversationBlocks(p, b.Width)
+	y := b.Y + viewTop + viewH - total + c.chatOff
+	for i := range blocks {
+		blk := &blocks[i]
+		if y+blk.h < b.Y+viewTop || y > b.Y+viewTop+viewH {
+			y += blk.h
+			continue
+		}
+		switch {
+		case blk.date != "":
+			c.drawDateChip(p, blk.date, b.X, y, b.Width)
+		case blk.system:
+			c.drawSystem(p, blk, b.X, y, b.Width)
+		default:
+			c.drawBubble(p, blk, b.X, y, b.Width)
+		}
+		y += blk.h
+	}
+	p.unclip()
+	if toast := c.toastText(); toast != "" {
+		w := p.measure(toast, 12) + 28
+		if w > b.Width-40 {
+			w = b.Width - 40
+		}
+		p.rect(uimath.NewRect(b.X+(b.Width-w)/2, b.Y+viewTop+viewH-52, w, 30),
+			uimath.ColorHex("#30363D"), 8, zFill)
+		p.text(toast, b.X+(b.Width-w)/2+14, b.Y+viewTop+viewH-45, 12, w-28, light.accentText, zText)
+	}
+}
+
+func (c *Controller) drawChatHeader(p *painter, b uimath.Rect) {
+	h := c.frame.headerH
+	p.rect(uimath.NewRect(b.X, b.Y, b.Width, h), light.page, 0, zFill)
+	p.rect(uimath.NewRect(b.X, b.Y+h-1, b.Width, 1), light.line, 0, zFill)
+	r, ok := c.SelectedRoom()
+	if !ok {
+		p.text("选择一段会话", b.X+20, b.Y+20, 15, b.Width-40, light.secondary, zText)
+		return
+	}
+	ax, ay := b.X+16, b.Y+(h-40)/2
+	p.circle(ax, ay, 40, avatarColor(r.ID), matrix.Initials(r.Name), 15)
+	tx := ax + 52
+	btnW := float32(36)
+	p.text(p.truncate(r.Name, 15, b.Width-120), tx, b.Y+12, 15, b.Width-120, light.text, zText)
+	sub := c.roomSubtitle(r)
+	p.text(sub, tx, b.Y+34, 11, b.Width-120, light.accent, zText)
+	// Info button: a compact rounded square that toggles the right pane.
+	bx := b.X + b.Width - btnW - 16
+	p.rect(uimath.NewRect(bx, b.Y+(h-30)/2, btnW, 30), light.hover, 8, zFill)
+	p.text("⋯", bx+13, b.Y+(h-30)/2+4, 17, 0, light.secondary, zText)
+}
+
+func (c *Controller) roomSubtitle(r matrix.Room) string {
+	if len(r.Typing) > 0 {
+		return r.Typing[0] + " 正在输入…"
+	}
+	if r.Direct {
+		return "在线"
+	}
+	if r.Members > 0 {
+		return itoa(r.Members) + " 位成员"
+	}
+	return "群聊"
+}
+
+func (c *Controller) drawDateChip(p *painter, label string, x, y, width float32) {
+	w := p.measure(label, 11) + 24
+	chip := uimath.NewRect(x+(width-w)/2, y+6, w, dateChipH-6)
+	p.rect(chip, light.dateChip, 10, zFill)
+	p.text(label, chip.X+12, chip.Y+3, 11, 0, light.accentText, zText)
+}
+
+func (c *Controller) drawSystem(p *painter, b *convBlock, x, y, width float32) {
+	w := float32(0)
+	for _, line := range b.lines {
+		if v := p.measure(line, 11); v > w {
+			w = v
+		}
+	}
+	w += 22
+	if w > width-40 {
+		w = width - 40
+	}
+	p.rect(uimath.NewRect(x+(width-w)/2, y+4, w, b.bubbleH),
+		uimath.ColorHex("#DCE6EE"), 9, zFill)
+	lh := p.lineHeight(11)
+	for i, line := range b.lines {
+		p.text(line, x+(width-w)/2+11, y+9+float32(i)*lh, 11, w-22, light.secondary, zText)
+	}
+}
+
+func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
+	m := b.msg
+	bg, fg, meta := light.bubbleIn, light.text, light.muted
+	bx := x + 16
+	if m.Mine {
+		bg, fg, meta = light.bubbleOut, light.bubbleOutText, uimath.ColorHex("#D9ECFF")
+		bx = x + width - 16 - b.bubbleW
+	}
+	by := y
+	if b.showAuthor {
+		name := m.SenderName
+		if name == "" {
+			name = matrix.SenderLabel(m.Sender, nil)
+		}
+		p.text(name, bx+2, by, 11, b.bubbleW-4, avatarColor(m.Sender), zText)
+		by += 16
+	}
+	p.rect(uimath.NewRect(bx, by, b.bubbleW, b.bubbleH), bg, bubbleRadius, zFill)
+	// A small tail makes the incoming side read as a chat bubble rather than
+	// a card, without needing a custom path primitive.
+	if !m.Mine {
+		p.rect(uimath.NewRect(bx-4, by+b.bubbleH-14, 10, 10), bg, 5, zFill)
+	} else {
+		p.rect(uimath.NewRect(bx+b.bubbleW-6, by+b.bubbleH-14, 10, 10), bg, 5, zFill)
+	}
+	lh := p.lineHeight(msgFontSize)
+	for i, line := range b.lines {
+		p.text(line, bx+11, by+7+float32(i)*lh, msgFontSize, b.bubbleW-22, fg, zText)
+	}
+	clock := clockTime(m.TS)
+	if m.Pending {
+		clock += "  ⋯"
+	} else if m.Failed {
+		clock += "  !"
+	} else if m.Mine {
+		clock += "  ✓✓"
+	}
+	cw := p.measure(clock, 10)
+	p.text(clock, bx+b.bubbleW-11-cw, by+b.bubbleH-18, 10, 0, meta, zText)
+	if m.Failed {
+		p.rect(uimath.NewRect(bx-12, by+b.bubbleH-20, 8, 8), light.badge, 4, zFill)
+	}
+}
+
+// clickChat receives window-space coordinates (see surface.onMouse). The
+// header's info button is drawn at (leftW+chatW-52, (headerH-30)/2), 36x30;
+// keep this hit region in sync with drawChatHeader.
+func (c *Controller) clickChat(x, y float32) {
+	f := c.frame
+	by := (f.headerH - 30) / 2
+	if y < by || y > by+30 {
+		return
+	}
+	bx := f.leftW + f.chatW - 36 - 16
+	if x >= bx-4 && x <= bx+40 {
+		c.detailOn = !c.detailOn
+		c.tree.MarkDirty(c.tree.Root())
+	}
+}
+
+// bubbleCount is a small observability hook used by layout tests.
+func (c *Controller) bubbleCount() int {
+	blocks, _ := c.conversationBlocks(&painter{cfg: c.cfg}, c.frame.chatW)
+	n := 0
+	for _, b := range blocks {
+		if b.msg != nil && !b.system {
+			n++
+		}
+	}
+	return n
+}

@@ -1,0 +1,273 @@
+package panel
+
+import (
+	"image"
+	"os"
+	"path/filepath"
+	"testing"
+
+	ui "github.com/kasuganosora/ui"
+	"github.com/kasuganosora/ui/core"
+	"github.com/kasuganosora/ui/font"
+	"github.com/kasuganosora/ui/font/atlas"
+	"github.com/kasuganosora/ui/font/textrender"
+	uimath "github.com/kasuganosora/ui/math"
+	"github.com/kasuganosora/ui/platform"
+	"github.com/kasuganosora/ui/render"
+	"github.com/kasuganosora/ui/render/capture"
+	"github.com/kasuganosora/ui/widget"
+
+	"matrix-client/matrix"
+)
+
+// visualEnv is an off-screen window + real Metal/GL backend + real font
+// engine. It renders exactly the widget tree the application builds, so the
+// screenshots are a layout check rather than a mock of the drawing code.
+type visualEnv struct {
+	plat         platform.Platform
+	win          platform.Window
+	backend      render.Backend
+	tree         *core.Tree
+	cfg          *widget.Config
+	buf          *render.CommandBuffer
+	textRenderer *textrender.Renderer
+	width        int
+	height       int
+	sdf          bool
+}
+
+func newVisualEnv(t *testing.T, width, height int) *visualEnv {
+	return newVisualEnvWith(t, width, height, false)
+}
+
+// newVisualEnvWith mirrors ui.NewApp's font pipeline, including FontSDF.
+func newVisualEnvWith(t *testing.T, width, height int, sdf bool) *visualEnv {
+	t.Helper()
+	plat := ui.NewPlatform()
+	if err := plat.Init(); err != nil {
+		t.Fatalf("platform init: %v", err)
+	}
+	win, err := plat.CreateWindow(platform.WindowOptions{
+		Title: "Matrix Visual Test", Width: width, Height: height,
+		Resizable: false, Visible: false, Decorated: true,
+	})
+	if err != nil {
+		plat.Terminate()
+		t.Fatalf("create window: %v", err)
+	}
+	backend, err := ui.CreateBackend(ui.BackendAuto, win)
+	if err != nil {
+		win.Destroy()
+		plat.Terminate()
+		t.Fatalf("backend init: %v", err)
+	}
+	fw, fh := win.FramebufferSize()
+	backend.Resize(fw, fh)
+	dpi := win.DPIScale()
+	if dpi <= 0 {
+		dpi = 1
+	}
+
+	var engine font.Engine
+	if fe := ui.NewFontEngine(); fe != nil {
+		engine = fe
+	} else if fe := ui.FallbackFontEngine(); fe != nil {
+		engine = fe
+	} else {
+		engine = ui.NewMockEngine()
+	}
+	// Match ui.NewApp's font pipeline: the engine rasterizes at physical
+	// pixels and textrender converts the atlas bitmap back to logical units.
+	// Without both, a 2x framebuffer stretches 1x bitmaps and text looks
+	// blurry with chipped strokes instead of vector-crisp.
+	engine.SetDPIScale(dpi)
+	mgr := font.NewManager(engine)
+	fontID, _ := mgr.RegisterFile("Default", font.WeightRegular, font.StyleNormal, ui.DefaultFont())
+	if fontID == font.InvalidFontID {
+		fontID, _ = mgr.Register("Default", font.WeightRegular, font.StyleNormal, nil)
+	}
+	var fallbacks []font.ID
+	for _, p := range ui.FallbackFonts() {
+		if id, err := mgr.RegisterFile("Symbol", font.WeightRegular, font.StyleNormal, p); err == nil && id != font.InvalidFontID {
+			fallbacks = append(fallbacks, id)
+		}
+	}
+	glyphAtlas := atlas.New(atlas.Options{
+		Width: 1024, Height: 1024, Backend: backend, SDF: sdf,
+	})
+	tr := textrender.New(textrender.Options{
+		Manager: mgr, Atlas: glyphAtlas, DPIScale: dpi, SDF: sdf,
+		KeepAlive: plat.ProcessMessages, Backend: backend,
+	})
+	if err := tr.FormatError(); err != nil {
+		t.Fatalf("font format mismatch: %v", err)
+	}
+	cfg := widget.DefaultConfig()
+	cfg.TextRenderer = ui.NewTextDrawer(tr, fontID, engine, fallbacks...)
+	cfg.Backend = backend
+	return &visualEnv{
+		plat: plat, win: win, backend: backend, tree: core.NewTree(), cfg: cfg,
+		buf: render.NewCommandBuffer(), textRenderer: tr, width: width, height: height,
+		sdf: sdf,
+	}
+}
+
+func (e *visualEnv) close() {
+	e.textRenderer.Destroy()
+	e.backend.Destroy()
+	e.win.Destroy()
+	e.plat.Terminate()
+}
+
+func (e *visualEnv) frame(root widget.Widget, ctl *Controller) {
+	w, h := float32(e.width), float32(e.height)
+	e.plat.PollEvents()
+	e.tree.SetLayout(e.tree.Root(), core.LayoutResult{Bounds: uimath.NewRect(0, 0, w, h)})
+	ctl.Layout(e.tree, root, w, h)
+	e.backend.BeginFrame()
+	e.textRenderer.BeginFrame()
+	e.buf.Reset()
+	e.buf.DrawRect(render.RectCmd{Bounds: uimath.NewRect(0, 0, w, h), FillColor: light.page}, 0, 1)
+	root.Draw(e.buf)
+	_ = e.textRenderer.Upload()
+	e.backend.Submit(e.buf)
+	e.backend.EndFrame()
+}
+
+func (e *visualEnv) screenshot(t *testing.T, name string) (string, *image.RGBA) {
+	t.Helper()
+	img, err := capture.Screenshot(e.backend)
+	if err != nil {
+		t.Fatalf("screenshot: %v", err)
+	}
+	dir := filepath.Join("testdata", "screenshots")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name+".png")
+	if err := capture.SavePNG(img, path); err != nil {
+		t.Fatalf("save png: %v", err)
+	}
+	t.Logf("screenshot: %s (%dx%d)", path, img.Bounds().Dx(), img.Bounds().Dy())
+	return path, img
+}
+
+func (e *visualEnv) build(t *testing.T) (widget.Widget, *Controller, *matrix.Store) {
+	t.Helper()
+	store := matrix.NewStore()
+	matrix.LoadDemo(store, "@me:example.org")
+	root := widget.NewDiv(e.tree, e.cfg)
+	e.tree.AppendChild(e.tree.Root(), root.ElementID())
+	ctl := NewFrom(e.tree, e.cfg, root, store, nil, true, nil)
+	return root, ctl, store
+}
+
+// nonWhiteRatio measures how much of a region deviates from the page white.
+// A blank or clipped pane shows up as ~0 here.
+func nonWhiteRatio(img *image.RGBA, scale, x0, y0, x1, y1 int) float32 {
+	total, painted := 0, 0
+	for y := y0 * scale; y < y1*scale; y++ {
+		for x := x0 * scale; x < x1*scale; x++ {
+			c := img.RGBAAt(x, y)
+			total++
+			if c.R < 245 || c.G < 245 || c.B < 245 {
+				painted++
+			}
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return float32(painted) / float32(total)
+}
+
+func TestVisualTelegramThreePaneLayout(t *testing.T) {
+	e := newVisualEnv(t, 1280, 800)
+	defer e.close()
+	root, ctl, _ := e.build(t)
+	for i := 0; i < 3; i++ {
+		e.frame(root, ctl)
+	}
+	_, img := e.screenshot(t, "telegram_layout")
+	scale := int(e.win.DPIScale())
+	if scale < 1 {
+		scale = 1
+	}
+	f := ctl.frame
+	if f.rightW <= 0 || f.leftW <= 0 || f.chatW <= 0 {
+		t.Fatalf("three panes not laid out: %+v", f)
+	}
+	if ratio := nonWhiteRatio(img, scale, 10, 70, 300, 700); ratio < 0.03 {
+		t.Errorf("left room list looks empty: %.3f", ratio)
+	}
+	if ratio := nonWhiteRatio(img, scale, int(f.leftW)+20, 80, int(f.leftW+f.chatW)-20, 700); ratio < 0.05 {
+		t.Errorf("conversation pane looks empty: %.3f", ratio)
+	}
+	if ratio := nonWhiteRatio(img, scale, int(1280-f.rightW)+10, 20, 1270, 300); ratio < 0.02 {
+		t.Errorf("detail pane looks empty: %.3f", ratio)
+	}
+	if ctl.bubbleCount() == 0 {
+		t.Error("no bubbles were laid out")
+	}
+}
+
+func TestVisualNarrowWindowHidesDetail(t *testing.T) {
+	e := newVisualEnv(t, 900, 640)
+	defer e.close()
+	root, ctl, _ := e.build(t)
+	e.frame(root, ctl)
+	e.frame(root, ctl)
+	e.screenshot(t, "telegram_narrow")
+	if ctl.frame.rightW != 0 {
+		t.Errorf("detail pane should collapse on a narrow window: %+v", ctl.frame)
+	}
+	if ctl.frame.chatW < 240 {
+		t.Errorf("chat pane too narrow: %+v", ctl.frame)
+	}
+}
+
+func TestComputeFrameKeepsPanesUsable(t *testing.T) {
+	for _, size := range []struct{ w, h float32 }{{1280, 800}, {1024, 700}, {900, 640}, {700, 500}, {520, 400}} {
+		f := computeFrame(size.w, size.h, true)
+		if f.leftW <= 0 || f.chatW < 200 || f.rightW < 0 || f.searchH <= 0 || f.composerH <= 0 {
+			t.Errorf("frame at %.0fx%.0f = %+v", size.w, size.h, f)
+		}
+		if f.leftW+f.rightW+f.chatW != size.w {
+			t.Errorf("panes do not fill width at %.0f: %+v", size.w, f)
+		}
+	}
+	if computeFrame(700, 500, true).rightW != 0 {
+		t.Error("detail pane should not open on a small window")
+	}
+}
+
+// TestVisualSDFAtlasRendersText exercises the SDF branch of the font pipeline
+// on a real Metal backend: engine -> SDF bitmap -> atlas decode -> coverage
+// shader -> framebuffer. A mismatched format would show up as zero glyphs or
+// format mismatches, not just a slightly different looking screenshot.
+func TestVisualSDFAtlasRendersText(t *testing.T) {
+	e := newVisualEnvWith(t, 1280, 800, true)
+	defer e.close()
+	if !e.sdf || !e.textRenderer.Atlas().SDF() {
+		t.Fatal("visual environment did not enable the SDF atlas")
+	}
+	root, ctl, _ := e.build(t)
+	for i := 0; i < 3; i++ {
+		e.frame(root, ctl)
+	}
+	_, img := e.screenshot(t, "telegram_sdf")
+	if n := e.textRenderer.Atlas().FormatMismatches(); n != 0 {
+		t.Errorf("SDF atlas rejected %d glyphs for format mismatch", n)
+	}
+	scale := int(e.win.DPIScale())
+	if scale < 1 {
+		scale = 1
+	}
+	f := ctl.frame
+	if ratio := nonWhiteRatio(img, scale, int(f.leftW)+20, 80, int(f.leftW+f.chatW)-20, 700); ratio < 0.05 {
+		t.Errorf("SDF conversation pane looks empty: %.3f", ratio)
+	}
+	if ctl.bubbleCount() == 0 {
+		t.Error("no bubbles were laid out in SDF mode")
+	}
+}
