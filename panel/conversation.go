@@ -80,6 +80,9 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				}
 			}
 			meta := clockTime(m.TS)
+			if m.Pinned {
+				meta = "置顶 · " + meta
+			}
 			if m.Edited {
 				meta = "已编辑 · " + meta
 			}
@@ -92,6 +95,9 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				}
 			}
 			metaW := p.measure(meta, 10) + 8
+			if len(m.ReadBy) > 0 {
+				metaW += p.measure("已读 "+itoa(len(m.ReadBy)), 10) + 16
+			}
 			if metaW > widest {
 				widest = metaW
 			}
@@ -292,7 +298,16 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		}
 	}
 	for i, line := range b.lines {
-		p.text(line, bx+11, by+7+quoteH+float32(i)*lh, msgFontSize, b.bubbleW-22, fg, zText)
+		lx := bx + 11
+		for _, seg := range linkSegments(line) {
+			w := p.measure(seg.Text, msgFontSize)
+			colour := fg
+			if seg.URL != "" {
+				colour = light.accent
+			}
+			p.text(seg.Text, lx, by+7+quoteH+float32(i)*lh, msgFontSize, w, colour, zText)
+			lx += w
+		}
 	}
 	metaTop := by + b.bubbleH - 18
 	if b.media {
@@ -309,7 +324,13 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 			rx += w + 4
 		}
 	}
+	if len(m.ReadBy) > 0 {
+		p.text("已读 "+itoa(len(m.ReadBy)), bx+11, metaTop, 10, b.bubbleW-22, meta, zText)
+	}
 	clock := clockTime(m.TS)
+	if m.Pinned {
+		clock = "置顶 · " + clock
+	}
 	if m.Edited {
 		clock = "已编辑 · " + clock
 	}
@@ -337,6 +358,10 @@ func (c *Controller) clickChat(x, y float32) {
 	if y >= by && y <= by+30 && x >= bx-4 && x <= bx+40 {
 		c.detailOn = !c.detailOn
 		c.tree.MarkDirty(c.tree.Root())
+		return
+	}
+	if link := c.hitLink(x, y); link != "" {
+		openURL(link)
 		return
 	}
 	if m := c.hitBubble(x, y); m != nil && m.Attachment != nil {

@@ -23,7 +23,14 @@ const (
 	ovCrypto
 	ovViewer
 	ovCompose
+	// ovList is a generic paged result sheet (members, pins, edit history,
+	// invitations, user directory, public room directory).
+	ovList
 )
+
+// overlayRowsPerPage keeps long result lists reachable: the sheet has a
+// fixed height, so rows beyond the first page need explicit paging.
+const overlayRowsPerPage = 6
 
 type overlayRow struct {
 	Key   string
@@ -80,7 +87,7 @@ func (c *Controller) placeOverlay(w, h float32) {
 	// dismiss the sheet; the panel itself is drawn at overlayBounds().
 	c.set(c.overlay, 0, 0, w, h)
 	switch c.ovKind {
-	case ovSearch, ovRooms, ovAccounts, ovCrypto:
+	case ovSearch, ovRooms, ovAccounts, ovCrypto, ovList:
 		c.set(c.modalInput, b.X+20, b.Y+52, b.Width-40, 34)
 		c.set(c.modalArea, 0, 0, 0, 0)
 	case ovCompose:
@@ -95,6 +102,7 @@ func (c *Controller) placeOverlay(w, h float32) {
 func (c *Controller) openOverlay(kind int, title string) {
 	c.pickerOpen = false
 	c.ovKind, c.ovTitle = kind, title
+	c.ovPage = 0
 	c.ovRows = c.rowsFor(kind)
 	if kind != ovCompose {
 		c.modalInput.SetValue(c.ovInput)
@@ -106,6 +114,7 @@ func (c *Controller) openOverlay(kind int, title string) {
 func (c *Controller) closeOverlay() {
 	c.ovKind = ovNone
 	c.ovRows = nil
+	c.ovPage = 0
 	c.viewerTex = render.InvalidTexture
 	c.place(c.width, c.height)
 	c.tree.MarkDirty(c.tree.Root())
@@ -157,7 +166,7 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 		}
 		return
 	}
-	for i, row := range c.ovRows {
+	for i, row := range c.visibleOverlayRows() {
 		r := c.overlayRowRect(b, i)
 		if r.Y+r.Height > b.Y+b.Height-16 {
 			break
@@ -171,10 +180,66 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 	if len(c.ovRows) == 0 {
 		p.text("没有结果", b.X+24, b.Y+rowTop, 13, b.Width-48, light.muted, zText)
 	}
-	if c.ovKind == ovSearch {
-		p.text("输入关键词搜索当前已缓存的消息；点击结果跳转到会话", b.X+20, b.Y+b.Height-30, 10, b.Width-40, light.muted, zText)
-	} else if c.ovKind == ovRooms {
-		p.text("输入框用于房间名 / 房间 ID / 用户 ID / 关键词", b.X+20, b.Y+b.Height-30, 10, b.Width-40, light.muted, zText)
+	hint := ""
+	switch c.ovKind {
+	case ovSearch:
+		hint = "输入关键词搜索已缓存的消息；点击结果跳转到会话"
+	case ovRooms:
+		hint = "输入框用于房间名 / 房间 ID / 用户 ID / 关键词"
+	}
+	if c.overlayPages() > 1 {
+		hint = "第 " + itoa(c.ovPage+1) + "/" + itoa(c.overlayPages()) + " 页"
+		for i, label := range []string{"‹ 上一页", "下一页 ›"} {
+			r := c.overlayButtonRect(b, i)
+			enabled := (i == 0 && c.ovPage > 0) || (i == 1 && c.ovPage < c.overlayPages()-1)
+			bg, fg := light.hover, light.muted
+			if enabled {
+				bg, fg = light.accent, light.accentText
+			}
+			p.rect(r, bg, 8, zFill)
+			p.text(label, r.X+8, r.Y+8, 11, r.Width-16, fg, zText)
+		}
+	}
+	if hint != "" {
+		w := b.Width - 40
+		if c.overlayPages() > 1 {
+			w = b.Width - 240
+		}
+		p.text(p.truncate(hint, 10, w), b.X+20, b.Y+b.Height-30, 10, w, light.muted, zText)
+	}
+}
+
+func (c *Controller) overlayPages() int {
+	if c.ovKind == ovMenu || c.ovKind == ovCompose || c.ovKind == ovViewer {
+		return 1
+	}
+	return (len(c.ovRows) + overlayRowsPerPage - 1) / overlayRowsPerPage
+}
+
+// visibleOverlayRows is the current page of a generic result sheet.
+func (c *Controller) visibleOverlayRows() []overlayRow {
+	if c.ovKind == ovMenu {
+		return c.ovRows
+	}
+	start := c.ovPage * overlayRowsPerPage
+	if start >= len(c.ovRows) {
+		return nil
+	}
+	end := start + overlayRowsPerPage
+	if end > len(c.ovRows) {
+		end = len(c.ovRows)
+	}
+	return c.ovRows[start:end]
+}
+
+func (c *Controller) turnOverlayPage(delta int) {
+	next := c.ovPage + delta
+	if next < 0 || next >= c.overlayPages() {
+		return
+	}
+	c.ovPage = next
+	if c.tree != nil {
+		c.tree.MarkDirty(c.tree.Root())
 	}
 }
 
@@ -245,7 +310,15 @@ func (c *Controller) clickOverlay(x, y float32) {
 		c.downloadAttachment(c.viewerMsg)
 		return
 	}
-	for i, row := range c.ovRows {
+	if c.overlayPages() > 1 {
+		for i := 0; i < 2; i++ {
+			if inRect(x, y, c.overlayButtonRect(b, i)) {
+				c.turnOverlayPage(i*2 - 1) // 0 -> -1, 1 -> +1
+				return
+			}
+		}
+	}
+	for i, row := range c.visibleOverlayRows() {
 		if inRect(x, y, c.overlayRowRect(b, i)) {
 			c.activateRow(row)
 			return

@@ -12,8 +12,13 @@ run:
 test:
 	$(GO) test -tags $(TAGS) ./...
 
+# AppKit requires NSWindow on the OS main thread. Under the race detector the
+# windowed visual tests can land on another thread, so they run without -race
+# here; every other test (and the whole matrix package) is race-checked.
 race:
-	$(GO) test -tags $(TAGS) -race ./...
+	$(GO) test -tags $(TAGS) -race ./matrix -count=1
+	$(GO) test -tags $(TAGS) -race ./panel -run 'Test[^V]' -count=1
+	$(GO) test -tags $(TAGS) ./panel -run TestVisual -count=1
 
 vet:
 	$(GO) vet -tags $(TAGS) ./...

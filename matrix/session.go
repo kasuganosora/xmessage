@@ -143,6 +143,9 @@ func (s *Session) Send(ctx context.Context, roomID, body string) error {
 // MarkRead clears the local badge and informs the homeserver.
 func (s *Session) MarkRead(ctx context.Context, roomID, eventID string) {
 	s.Store.MarkRead(roomID)
+	// /read_markers sets both m.read and m.fully_read. Homeservers reject
+	// m.fully_read written through the account_data API (M_BAD_JSON 405 on
+	// Synapse), so there is no second request here.
 	if s.Client != nil {
 		_ = s.Client.MarkRead(ctx, roomID, eventID)
 	}

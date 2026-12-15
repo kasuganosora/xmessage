@@ -103,8 +103,24 @@ func NewCrypto(ctx context.Context, c *Client, s *Store, deviceID, statePath str
 	// The decrypt hook runs while the Store holds its lock. Device lookups
 	// during decryption must therefore never fall back to a network fetch.
 	cr.machine.DisableDecryptKeyFetching = true
+	// Load() creates a fresh Olm account in memory when the state file has
+	// none, but does not persist it: only ShareKeys calls PutAccount. A
+	// homeserver can report a healthy one-time-key count for a long time, so
+	// waiting for /sync to cross the refill threshold would leave the account
+	// unsaved. Every restart would then invent a different identity key while
+	// the server still advertises the original one, and to-device room keys
+	// would be undecryptable ("no ciphertext for this device").
+	stored, err := fs.GetAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := cr.machine.Load(ctx); err != nil {
 		return nil, fmt.Errorf("加载 olm account 失败: %w", err)
+	}
+	if stored == nil {
+		if err := cr.machine.ShareKeys(ctx, 0); err != nil {
+			return nil, fmt.Errorf("上传设备密钥失败: %w", err)
+		}
 	}
 	if err := cr.machine.FlushStore(ctx); err != nil {
 		return nil, err

@@ -14,22 +14,28 @@ import (
 // the most recent timeline event so the left pane can render without walking
 // the whole transcript on every frame.
 type Room struct {
-	ID          string
-	Name        string
-	Avatar      string // mxc:// URI, empty when the room has no avatar
-	Topic       string
-	Members     int
-	Unread      int
-	Highlight   int
-	LastBody    string
-	LastSender  string
-	LastTS      int64 // unix milliseconds
-	Direct      bool
-	Encrypted   bool
-	Pinned      bool
-	Muted       bool
-	Typing      []string
-	DisplayName map[string]string // user ID -> room display name
+	ID         string
+	Name       string
+	Avatar     string // mxc:// URI, empty when the room has no avatar
+	Topic      string
+	Members    int
+	Unread     int
+	Highlight  int
+	LastBody   string
+	LastSender string
+	LastTS     int64 // unix milliseconds
+	Direct     bool
+	Encrypted  bool
+	Pinned     bool
+	Muted      bool
+	// Invited marks a room that only appears in /sync's invite section. Such
+	// a row has no transcript and needs accept/reject actions instead of a
+	// composer.
+	Invited bool
+	// PinnedEvents is the room's m.room.pinned_events state content.
+	PinnedEvents []string
+	Typing       []string
+	DisplayName  map[string]string // user ID -> room display name
 }
 
 // Attachment describes media carried by an m.room.message event. URI always
@@ -73,6 +79,16 @@ type Message struct {
 	Reactions  map[string]int // annotation key -> number of reactions
 	Format     string         // org.matrix.custom.html when Formatted is set
 	Formatted  string         // sanitized-by-the-renderer HTML body
+	// Pinned is derived from the room's m.room.pinned_events state on every
+	// snapshot, so pin/unpin never needs a second copy of the truth.
+	Pinned bool
+	// RedactReason is the reason supplied with m.room.redaction, if any.
+	RedactReason string
+	// Edits holds the previous bodies of an edited message, oldest first.
+	// Body is always the newest version.
+	Edits []string
+	// ReadBy lists users whose m.read receipt points at this row.
+	ReadBy []string
 }
 
 // ReactionKeys returns annotation keys in a stable order for rendering.

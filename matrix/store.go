@@ -33,10 +33,13 @@ type Store struct {
 	names       map[string]map[string]string
 	members     map[string]map[string]bool // room ID -> joined user IDs
 	directRooms map[string]bool            // account_data m.direct
-	seen        map[string]bool            // event IDs already appended
-	connected   bool
-	lastErr     string
-	changed     chan struct{}
+	// receipts maps room ID -> user ID -> last m.read event ID. It is folded
+	// from ephemeral EDUs and applied to messages in Snapshot.
+	receipts  map[string]map[string]string
+	seen      map[string]bool // event IDs already appended
+	connected bool
+	lastErr   string
+	changed   chan struct{}
 	// history holds the next /messages `from` token per room, populated by
 	// timeline gaps and refined by each pagination page.
 	history     map[string]string
@@ -54,6 +57,7 @@ func NewStore() *Store {
 		names:       make(map[string]map[string]string),
 		members:     make(map[string]map[string]bool),
 		directRooms: make(map[string]bool),
+		receipts:    make(map[string]map[string]string),
 		seen:        make(map[string]bool),
 		history:     make(map[string]string),
 		changed:     make(chan struct{}, 1),
@@ -111,16 +115,30 @@ func (s *Store) Snapshot() State {
 	for k, v := range s.history {
 		out.History[k] = v
 	}
+	pinnedByRoom := make(map[string]map[string]bool, len(s.rooms))
 	for i, r := range s.rooms {
 		// Clone before assigning: Room carries a slice and a map, so a plain
 		// copy would still alias the live store behind the snapshot.
 		r.Typing = append([]string(nil), r.Typing...)
+		r.PinnedEvents = append([]string(nil), r.PinnedEvents...)
 		r.DisplayName = cloneNames(r.DisplayName)
 		out.Rooms[i] = r
+		set := make(map[string]bool, len(r.PinnedEvents))
+		for _, evID := range r.PinnedEvents {
+			set[evID] = true
+		}
+		pinnedByRoom[r.ID] = set
 	}
 	for id, ms := range s.messages {
 		rows := make([]Message, len(ms))
 		copy(rows, ms)
+		byEvent := make(map[string][]string, len(s.receipts[id]))
+		for user, evID := range s.receipts[id] {
+			if user != s.userID {
+				byEvent[evID] = append(byEvent[evID], user)
+			}
+		}
+		pinned := pinnedByRoom[id]
 		for i := range rows {
 			if a := rows[i].Attachment; a != nil {
 				clone := *a
@@ -135,6 +153,10 @@ func (s *Store) Snapshot() State {
 				}
 				rows[i].Reactions = r
 			}
+			rows[i].Edits = append([]string(nil), rows[i].Edits...)
+			rows[i].Pinned = pinned[rows[i].ID]
+			rows[i].ReadBy = append([]string(nil), byEvent[rows[i].ID]...)
+			sort.Strings(rows[i].ReadBy)
 		}
 		out.Messages[id] = rows
 	}
@@ -245,6 +267,7 @@ func (s *Store) ApplySync(resp *SyncResponse) {
 	s.applyAccountDataLocked(resp.AccountData.Events)
 	for id, joined := range resp.Rooms.Join {
 		r := s.room(id)
+		r.Invited = false
 		names := s.namesFor(id)
 		for _, ev := range joined.State.Events {
 			s.applyStateEvent(r, names, ev)
@@ -274,6 +297,8 @@ func (s *Store) ApplySync(resp *SyncResponse) {
 		if typing, ok := typingUsers(joined.Ephemeral.Events, names); ok {
 			r.Typing = typing
 		}
+		s.applyReceiptsLocked(id, joined.Ephemeral.Events)
+		s.applyRoomAccountDataLocked(r, joined.AccountData.Events)
 		if r.Name == "" || r.Name == fallbackRoomName(id) {
 			if n := derivedRoomName(id, names, s.userID); n != "" {
 				r.Name = n
@@ -283,6 +308,7 @@ func (s *Store) ApplySync(resp *SyncResponse) {
 	}
 	for id, invite := range resp.Rooms.Invite {
 		r := s.room(id)
+		r.Invited = true
 		r.Name = fallbackRoomName(id)
 		for _, ev := range invite.State.Events {
 			if ev.Type == "m.room.name" {
@@ -302,6 +328,7 @@ func (s *Store) ApplySync(resp *SyncResponse) {
 			delete(s.names, id)
 			delete(s.members, id)
 			delete(s.directRooms, id)
+			delete(s.receipts, id)
 		}
 	}
 	s.pruneSeenLocked()
@@ -351,6 +378,15 @@ func (s *Store) applyStateEvent(r *Room, names map[string]string, ev Event) {
 		r.Avatar = ev.stringField("url")
 	case "m.room.encryption":
 		r.Encrypted = true
+	case "m.room.pinned_events":
+		list, _ := ev.Content["pinned"].([]any)
+		ids := make([]string, 0, len(list))
+		for _, v := range list {
+			if eventID, ok := v.(string); ok && eventID != "" {
+				ids = append(ids, eventID)
+			}
+		}
+		r.PinnedEvents = ids
 	case "m.room.member":
 		user := ""
 		if ev.StateKey != nil {
@@ -483,6 +519,10 @@ func eventMessage(ev Event, names map[string]string, self string) (Message, bool
 		m.Body = SenderLabel(ev.Sender, names) + " 将房间名改为 " + ev.stringField("name")
 	case "m.room.topic":
 		m.Body = SenderLabel(ev.Sender, names) + " 更新了房间主题"
+	case "m.room.avatar":
+		m.Body = SenderLabel(ev.Sender, names) + " 更新了房间头像"
+	case "m.room.encryption":
+		m.Body = SenderLabel(ev.Sender, names) + " 开启了端到端加密"
 	default:
 		return m, false
 	}
@@ -593,6 +633,52 @@ func typingUsers(events []json.RawMessage, names map[string]string) ([]string, b
 		return out, true
 	}
 	return nil, false
+}
+
+// applyReceiptsLocked folds m.receipt EDUs into the last-read event per user.
+// Receipts are ephemeral: they are only sent when they change, so an existing
+// entry must be updated, never wholesale replaced.
+func (s *Store) applyReceiptsLocked(roomID string, events []json.RawMessage) {
+	for _, raw := range events {
+		var ev struct {
+			Type    string `json:"type"`
+			Content map[string]struct {
+				Read map[string]struct {
+					TS int64 `json:"ts"`
+				} `json:"m.read"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.Type != "m.receipt" {
+			continue
+		}
+		if s.receipts[roomID] == nil {
+			s.receipts[roomID] = make(map[string]string)
+		}
+		for eventID, users := range ev.Content {
+			for user := range users.Read {
+				s.receipts[roomID][user] = eventID
+			}
+		}
+	}
+}
+
+// applyRoomAccountDataLocked keeps the local favourite flag in sync with a
+// tag change made on another device. Muting uses push rules (which the sync
+// filter excludes), so it is deliberately left alone here.
+func (s *Store) applyRoomAccountDataLocked(r *Room, events []json.RawMessage) {
+	for _, raw := range events {
+		var ev struct {
+			Type    string `json:"type"`
+			Content struct {
+				Tags map[string]json.RawMessage `json:"tags"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.Type != "m.tag" {
+			continue
+		}
+		_, favourite := ev.Content.Tags["m.favourite"]
+		r.Pinned = favourite
+	}
 }
 
 func derivedRoomName(id string, names map[string]string, self string) string {

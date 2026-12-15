@@ -19,7 +19,11 @@ func richEventAction(ev Event) func([]Message) bool {
 			target, _ = ev.Content["redacts"].(string)
 		}
 		if target != "" {
-			return func(ms []Message) bool { return redactMessages(ms, target) }
+			reason, _ := ev.Content["reason"].(string)
+			if reason == "" && ev.Unsigned.RedactedBecause != nil {
+				reason, _ = ev.Unsigned.RedactedBecause.Content["reason"].(string)
+			}
+			return func(ms []Message) bool { return redactMessages(ms, target, reason) }
 		}
 		return nil
 	}
@@ -48,13 +52,17 @@ func richEventAction(ev Event) func([]Message) bool {
 	return nil
 }
 
-func redactMessages(ms []Message, target string) bool {
+func redactMessages(ms []Message, target, reason string) bool {
 	for i := range ms {
 		if ms[i].ID != target {
 			continue
 		}
 		ms[i].Redacted = true
 		ms[i].Body = "[消息已撤回]"
+		if reason != "" {
+			ms[i].RedactReason = reason
+			ms[i].Body += " · " + reason
+		}
 		ms[i].Attachment = nil
 		ms[i].Reactions = nil
 		ms[i].Formatted = ""
@@ -81,6 +89,9 @@ func editMessage(ms []Message, target, body, format, formatted string) bool {
 	for i := range ms {
 		if ms[i].ID != target {
 			continue
+		}
+		if ms[i].Body != body {
+			ms[i].Edits = append(ms[i].Edits, ms[i].Body)
 		}
 		ms[i].Body = body
 		ms[i].Edited = true
@@ -276,13 +287,16 @@ func (s *Store) Restore(st PersistedState) {
 			s.directRooms[r.ID] = true
 		}
 	}
+	// Receipts are ephemeral EDUs and are not persisted; /sync will refill
+	// them for rooms that change.
+	s.receipts = make(map[string]map[string]string)
 }
 
 // ApplyLocal* mirror a successful write immediately, so the UI does not
 // have to wait for the /sync echo (which may take a long poll).
 func (s *Store) ApplyLocalRedaction(roomID, eventID string) {
 	s.mu.Lock()
-	redactMessages(s.messages[roomID], eventID)
+	redactMessages(s.messages[roomID], eventID, "")
 	s.mu.Unlock()
 	s.notify()
 	s.MaybePersist(false)
@@ -310,6 +324,59 @@ func (s *Store) SetMemberCount(roomID string, n int) {
 	s.mu.Lock()
 	if i := s.roomIndex(roomID); i >= 0 {
 		s.rooms[i].Members = n
+	}
+	s.mu.Unlock()
+	s.notify()
+}
+
+// RoomByID returns a detached copy of one room row for action handlers.
+func (s *Store) RoomByID(roomID string) (Room, bool) {
+	st := s.Snapshot()
+	for _, r := range st.Rooms {
+		if r.ID == roomID {
+			return r, true
+		}
+	}
+	return Room{}, false
+}
+
+// SetRoomPinnedEvents is the optimistic half of pin/unpin. The /sync echo
+// of m.room.pinned_events will set the same list again.
+func (s *Store) SetRoomPinnedEvents(roomID string, ids []string) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].PinnedEvents = append([]string(nil), ids...)
+	}
+	s.mu.Unlock()
+	s.notify()
+	s.MaybePersist(false)
+}
+
+// DropRoom removes a rejected invitation (or a forgotten room) locally.
+// The /sync leave section does the same for a normal leave.
+func (s *Store) DropRoom(roomID string) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms = append(s.rooms[:i], s.rooms[i+1:]...)
+	}
+	delete(s.messages, roomID)
+	delete(s.names, roomID)
+	delete(s.members, roomID)
+	delete(s.directRooms, roomID)
+	delete(s.receipts, roomID)
+	delete(s.history, roomID)
+	s.mu.Unlock()
+	s.notify()
+	s.MaybePersist(false)
+}
+
+// SetInvited flips a room between invite and joined state locally, so an
+// accepted invitation can be composed immediately instead of waiting for
+// the next /sync.
+func (s *Store) SetInvited(roomID string, invited bool) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].Invited = invited
 	}
 	s.mu.Unlock()
 	s.notify()

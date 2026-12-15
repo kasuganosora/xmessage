@@ -1,0 +1,223 @@
+package matrix
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Second wave of Client-Server endpoints: invitation handling, moderation,
+// event lookup, relation aggregation and writable profile/room state.
+// These all go through do() so auth, error decoding and size limits stay in
+// one place.
+
+// ForgetRoom removes a left room from the server's remember list. Without it
+// a rejected invitation keeps coming back in /sync.
+func (c *Client) ForgetRoom(ctx context.Context, roomID string) error {
+	return c.do(ctx, http.MethodPost, roomPath(roomID)+"/forget", map[string]any{}, nil)
+}
+
+func (c *Client) BanUser(ctx context.Context, roomID, userID, reason string) error {
+	body := map[string]any{"user_id": userID}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	return c.do(ctx, http.MethodPost, roomPath(roomID)+"/ban", body, nil)
+}
+
+func (c *Client) UnbanUser(ctx context.Context, roomID, userID string) error {
+	return c.do(ctx, http.MethodPost, roomPath(roomID)+"/unban",
+		map[string]any{"user_id": userID}, nil)
+}
+
+// ReportEvent reports one event to the server's moderation queue. A negative
+// score stands for a strongly abusive report.
+func (c *Client) ReportEvent(ctx context.Context, roomID, eventID, reason string, score int) error {
+	if eventID == "" || strings.HasPrefix(eventID, "local:") {
+		return fmt.Errorf("该消息尚未同步到服务器，无法举报")
+	}
+	body := map[string]any{"reason": reason, "score": score}
+	return c.do(ctx, http.MethodPost, roomPath(roomID)+"/report/"+url.PathEscape(eventID), body, nil)
+}
+
+// GetEvent reads a single event by ID. Used to show the original body of an
+// edited or redacted row when it is not in the retained transcript.
+func (c *Client) GetEvent(ctx context.Context, roomID, eventID string) (Event, error) {
+	var ev Event
+	err := c.do(ctx, http.MethodGet, roomPath(roomID)+"/event/"+url.PathEscape(eventID), nil, &ev)
+	return ev, err
+}
+
+// EventContext is the /context response: events around one anchor event plus
+// the state at that point. Search results jump to a message through it.
+type EventContext struct {
+	Start        string  `json:"start"`
+	End          string  `json:"end"`
+	EventsBefore []Event `json:"events_before"`
+	Event        Event   `json:"event"`
+	EventsAfter  []Event `json:"events_after"`
+	State        []Event `json:"state"`
+}
+
+func (c *Client) Context(ctx context.Context, roomID, eventID string, limit int) (*EventContext, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	var out EventContext
+	path := roomPath(roomID) + "/context/" + url.PathEscape(eventID) + "?" + q.Encode()
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RelationsPage is one page of /relations (MSC2675). m.replace gives the
+// edit history of a message, m.annotation its reactions.
+type RelationsPage struct {
+	Chunk     []Event `json:"chunk"`
+	NextBatch string  `json:"next_batch"`
+	PrevBatch string  `json:"prev_batch"`
+}
+
+func (c *Client) Relations(ctx context.Context, roomID, eventID, relType, from, to, dir string, limit int) (*RelationsPage, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if dir != "" {
+		q.Set("dir", dir)
+	}
+	if from != "" {
+		q.Set("from", from)
+	}
+	if to != "" {
+		q.Set("to", to)
+	}
+	path := roomPath(roomID) + "/relations/" + url.PathEscape(eventID)
+	if relType != "" {
+		path += "/" + url.PathEscape(relType)
+	}
+	var out RelationsPage
+	if err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PublicRoomsPage is a pageable public room directory result.
+type PublicRoomsPage struct {
+	Chunk    []PublicRoom `json:"chunk"`
+	Next     string       `json:"next_batch"`
+	Prev     string       `json:"prev_batch"`
+	Estimate int          `json:"total_room_count_estimate"`
+}
+
+// PublicRoomsPaged is the paginated form of PublicRooms. `since` is the
+// next_batch token of the previous page.
+func (c *Client) PublicRoomsPaged(ctx context.Context, server, search, since string, limit int) (*PublicRoomsPage, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	q := url.Values{}
+	if server != "" {
+		q.Set("server", server)
+	}
+	if since != "" {
+		q.Set("since", since)
+	}
+	body := map[string]any{"limit": limit}
+	if search != "" {
+		body["filter"] = map[string]any{"generic_search_term": search}
+	}
+	path := apiPrefix + "/publicRooms"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out PublicRoomsPage
+	if err := c.do(ctx, http.MethodPost, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetDisplayName / SetAvatarURL / SetPresence write the local user's own
+// profile. The server restricts these to the authenticated user.
+func (c *Client) SetDisplayName(ctx context.Context, userID, name string) error {
+	return c.do(ctx, http.MethodPut, apiPrefix+"/profile/"+url.PathEscape(userID)+"/displayname",
+		map[string]any{"displayname": name}, nil)
+}
+
+func (c *Client) SetAvatarURL(ctx context.Context, userID, uri string) error {
+	return c.do(ctx, http.MethodPut, apiPrefix+"/profile/"+url.PathEscape(userID)+"/avatar_url",
+		map[string]any{"avatar_url": uri}, nil)
+}
+
+func (c *Client) SetPresence(ctx context.Context, userID, presence, status string) error {
+	body := map[string]any{"presence": presence}
+	if status != "" {
+		body["status_msg"] = status
+	}
+	return c.do(ctx, http.MethodPut, apiPrefix+"/presence/"+url.PathEscape(userID)+"/status", body, nil)
+}
+
+// GetRoomState reads one state event's content.
+func (c *Client) GetRoomState(ctx context.Context, roomID, eventType, stateKey string) (json.RawMessage, error) {
+	path := roomPath(roomID) + "/state/" + url.PathEscape(eventType)
+	if stateKey != "" {
+		path += "/" + url.PathEscape(stateKey)
+	}
+	var out json.RawMessage
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RoomPinnedEvents reads the m.room.pinned_events state content.
+func (c *Client) RoomPinnedEvents(ctx context.Context, roomID string) ([]string, error) {
+	raw, err := c.GetRoomState(ctx, roomID, "m.room.pinned_events", "")
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var out struct {
+		Pinned []string `json:"pinned"`
+	}
+	if json.Unmarshal(raw, &out) != nil {
+		return nil, nil
+	}
+	return out.Pinned, nil
+}
+
+// SetPinnedEvents writes the whole pinned list; the API has no per-event
+// add/remove, so callers read-modify-write under their own retry policy.
+func (c *Client) SetPinnedEvents(ctx context.Context, roomID string, ids []string) error {
+	if ids == nil {
+		ids = []string{}
+	}
+	_, err := c.SendState(ctx, roomID, "m.room.pinned_events", "",
+		map[string]any{"pinned": ids})
+	return err
+}
+
+func (c *Client) SetRoomTopic(ctx context.Context, roomID, topic string) error {
+	_, err := c.SendState(ctx, roomID, "m.room.topic", "", map[string]any{"topic": topic})
+	return err
+}
+
+func (c *Client) SetRoomAvatar(ctx context.Context, roomID, uri string) error {
+	_, err := c.SendState(ctx, roomID, "m.room.avatar", "", map[string]any{"url": uri})
+	return err
+}
+
+// EnableEncryption is a one-way room state transition, exactly like the
+// server-side one: removing m.room.encryption is not allowed by the spec.
+func (c *Client) EnableEncryption(ctx context.Context, roomID string) error {
+	_, err := c.SendState(ctx, roomID, "m.room.encryption", "",
+		map[string]any{"algorithm": "m.megolm.v1.aes-sha2"})
+	return err
+}

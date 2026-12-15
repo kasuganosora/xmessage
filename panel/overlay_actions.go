@@ -22,8 +22,17 @@ func (c *Controller) rowsFor(kind int) []overlayRow {
 			{Key: "room:join", Label: "加入房间", Sub: "输入框里填房间 ID 或别名"},
 			{Key: "room:public", Label: "浏览公开房间", Sub: "输入框可填搜索关键词（可留空）"},
 			{Key: "room:invite", Label: "邀请成员", Sub: "输入框里填 @user:server"},
-			{Key: "room:members", Label: "查看成员", Sub: "用 /joined_members 拉精确成员列表"},
+			{Key: "room:members", Label: "查看成员", Sub: "点击成员可查看资料、移出或封禁"},
 			{Key: "room:rename", Label: "修改房间名", Sub: "输入框里填新名字"},
+			{Key: "room:topic", Label: "修改房间主题", Sub: "输入框里填新主题"},
+			{Key: "room:find", Label: "查找用户", Sub: "输入框里填名字关键词，走用户目录"},
+			{Key: "room:invites", Label: "待处理邀请", Sub: "接受或拒绝别人发来的房间邀请"},
+			{Key: "room:pinlist", Label: "置顶消息", Sub: "查看当前房间的置顶消息"},
+			{Key: "room:kick", Label: "移出成员", Sub: "输入框里填 @user:server"},
+			{Key: "room:ban", Label: "封禁成员", Sub: "输入框里填 @user:server"},
+			{Key: "room:encryption", Label: "开启端到端加密", Sub: "不可撤销的房间状态变更"},
+			{Key: "room:profile", Label: "修改我的显示名", Sub: "输入框里填新名字"},
+			{Key: "room:presence", Label: "设置在线状态", Sub: "输入框里填 online / offline / unavailable"},
 			{Key: "room:leave", Label: "离开当前房间", Sub: "当前会话会被移除"},
 		}
 	case ovAccounts:
@@ -40,7 +49,12 @@ func (c *Controller) onModalChange(v string) {
 	switch c.ovKind {
 	case ovSearch:
 		c.ovRows = c.searchRows(v)
+		c.ovPage = 0
 		c.tree.MarkDirty(c.tree.Root())
+	case ovList:
+		// Result sheets use the shared input for a fresh query; changing it
+		// means the previous page index no longer applies.
+		c.ovPage = 0
 	case ovCompose:
 		if c.session != nil {
 			c.session.NotifyTyping(c.ctx, c.selected)
@@ -50,7 +64,10 @@ func (c *Controller) onModalChange(v string) {
 
 func (c *Controller) setOverlayRows(rows []overlayRow) {
 	c.ovRows = rows
-	c.tree.MarkDirty(c.tree.Root())
+	c.ovPage = 0
+	if c.tree != nil {
+		c.tree.MarkDirty(c.tree.Root())
+	}
 }
 
 func (c *Controller) openContextMenu(m matrix.Message, x, y float32) {
@@ -65,6 +82,19 @@ func (c *Controller) openContextMenu(m matrix.Message, x, y float32) {
 	}
 	if m.Mine && !m.Pending {
 		rows = append(rows, overlayRow{Key: "msg:edit", Label: "编辑"}, overlayRow{Key: "msg:redact", Label: "撤回"})
+	}
+	if m.ID != "" && !m.Pending && !strings.HasPrefix(m.ID, "local:") {
+		pin := "置顶消息"
+		if m.Pinned {
+			pin = "取消置顶"
+		}
+		rows = append(rows, overlayRow{Key: "msg:pin", Label: pin})
+		if m.Edited {
+			rows = append(rows, overlayRow{Key: "msg:history", Label: "查看编辑历史"})
+		}
+		rows = append(rows,
+			overlayRow{Key: "msg:context", Label: "载入附近消息"},
+			overlayRow{Key: "msg:report", Label: "举报消息"})
 	}
 	c.openOverlay(ovMenu, "")
 }
@@ -135,6 +165,7 @@ func (c *Controller) activateRow(row overlayRow) {
 			c.chatOff = 0
 			c.closeOverlay()
 			c.refresh()
+			c.jumpToMessage(parts[0], parts[1])
 		}
 		return
 	case strings.HasPrefix(key, "room:"):
@@ -162,6 +193,8 @@ func (c *Controller) activateRow(row overlayRow) {
 			}
 		}()
 		c.closeOverlay()
+	default:
+		c.extraAction(key)
 	}
 }
 
@@ -220,62 +253,30 @@ func (c *Controller) roomAction(action, value string) {
 			}
 		}()
 	case "public":
-		go func() {
-			rooms, err := c.session.PublicRooms(c.ctx, "", trimmed, 20)
-			if err != nil {
-				c.showToast("读取目录失败：" + err.Error())
-				return
-			}
-			rows := make([]overlayRow, 0, len(rooms))
-			for _, r := range rooms {
-				label := r.Name
-				if label == "" {
-					label = r.ID
-				}
-				rows = append(rows, overlayRow{
-					Key: "join:" + r.ID, Label: label,
-					Sub: itoa(r.Members) + " 位成员 · " + r.ID,
-				})
-			}
-			if len(rows) == 0 {
-				rows = []overlayRow{{Key: "hint", Label: "没有匹配的公开房间"}}
-			}
-			c.setOverlayRows(rows)
-		}()
+		c.showPublicRooms(trimmed, "")
 	case "invite":
 		if trimmed == "" {
 			c.showToast("先填写用户 ID")
 			return
 		}
 		run(func() error { return c.session.InviteUser(c.ctx, room, trimmed) }, "邀请已发送")
+		c.closeOverlay()
 	case "members":
-		go func() {
-			members, err := c.session.Members(c.ctx, room)
-			if err != nil {
-				c.showToast("读取成员失败：" + err.Error())
-				return
-			}
-			rows := make([]overlayRow, 0, len(members))
-			for _, m := range members {
-				label := m.DisplayName
-				if label == "" {
-					label = matrix.SenderLabel(m.UserID, nil)
-				}
-				rows = append(rows, overlayRow{Key: "hint", Label: label, Sub: m.UserID})
-			}
-			c.setOverlayRows(rows)
-		}()
+		c.showMembersAsRows("user:")
 	case "rename":
 		if trimmed == "" {
 			c.showToast("先填写新房间名")
 			return
 		}
 		run(func() error { return c.session.RenameRoom(c.ctx, room, trimmed) }, "房间名已更新")
+		c.closeOverlay()
 	case "leave":
 		run(func() error { return c.session.LeaveRoom(c.ctx, room) }, "已离开房间")
 		c.closeOverlay()
+	default:
+		// Result sheets decide themselves whether to stay open.
+		c.extraRoomAction(action, trimmed)
 	}
-	c.closeOverlay()
 }
 
 func (c *Controller) messageAction(action string) {
@@ -320,6 +321,8 @@ func (c *Controller) messageAction(action string) {
 		} else {
 			c.downloadAttachment(m)
 		}
+	default:
+		c.extraMessageAction(action, m)
 	}
 }
 

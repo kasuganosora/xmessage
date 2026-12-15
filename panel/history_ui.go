@@ -51,3 +51,28 @@ func (c *Controller) applyHistoryAnchor() {
 	newMax := c.maxChatScroll()
 	c.chatOff = clamp(c.chatOff+(newMax-c.hist.oldMax), 0, newMax)
 }
+
+// applyAnchor centres a /context jump target in the viewport. The chat is
+// bottom-anchored (chatOff=0 at the newest row), so the offset of a block is
+// measured from the top of the whole transcript.
+func (c *Controller) applyAnchor() {
+	if c.anchorID == "" {
+		return
+	}
+	blocks, total := c.conversationBlocks(&painter{cfg: c.cfg}, c.frame.chatW)
+	_, viewH := c.conversationViewport()
+	var pos float32
+	found := false
+	for _, b := range blocks {
+		if b.msg != nil && b.msg.ID == c.anchorID {
+			found = true
+			break
+		}
+		pos += b.h
+	}
+	c.anchorID = ""
+	if !found {
+		return
+	}
+	c.chatOff = clamp(total-pos-viewH/2, 0, c.maxChatScroll())
+}

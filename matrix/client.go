@@ -202,6 +202,9 @@ type Event struct {
 	Unsigned       struct {
 		TransactionID string `json:"transaction_id"`
 		Redacts       string `json:"redacts"`
+		// RedactedBecause carries the redaction event on a redacted row
+		// delivered by /sync; its content may hold the reason.
+		RedactedBecause *Event `json:"redacted_because"`
 	} `json:"unsigned"`
 }
 
@@ -223,6 +226,9 @@ type JoinedRoom struct {
 	Ephemeral struct {
 		Events []json.RawMessage `json:"events"`
 	} `json:"ephemeral"`
+	AccountData struct {
+		Events []json.RawMessage `json:"events"`
+	} `json:"account_data"`
 	Unread struct {
 		NotificationCount int `json:"notification_count"`
 		HighlightCount    int `json:"highlight_count"`

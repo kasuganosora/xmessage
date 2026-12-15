@@ -53,6 +53,8 @@ type Controller struct {
 	ovKind     int
 	ovTitle    string
 	ovRows     []overlayRow
+	ovPage     int
+	anchorID   string // event to centre after a /context jump
 	ovInput    string
 	menuMsg    matrix.Message
 	menuX      float32
@@ -262,6 +264,7 @@ func (c *Controller) refresh() {
 	st := c.store.Snapshot()
 	c.messages = st.Messages
 	c.applyHistoryAnchor()
+	c.applyAnchor()
 	c.notifyNewMessages(st.Messages)
 	c.loadPresence(st)
 	switch {

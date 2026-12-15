@@ -53,9 +53,15 @@ func (c *Controller) drawDetail(p *painter, b uimath.Rect) {
 	y += 10
 	p.rect(uimath.NewRect(b.X+16, y, b.Width-32, 1), light.line, 0, zFill)
 	y += 12
-	c.detailToggle(p, b, &y, "置顶会话", r.Pinned, actionPin)
-	c.detailToggle(p, b, &y, "消息通知", !r.Muted, actionMute)
-	c.detailButton(p, b, &y, "标记已读", actionRead)
+	if r.Invited {
+		c.detailInfo(p, b, &y, "状态", "等待你接受邀请")
+		c.detailButton(p, b, &y, "接受邀请", actionNone)
+		c.detailButton(p, b, &y, "拒绝邀请", actionNone)
+	} else {
+		c.detailToggle(p, b, &y, "置顶会话", r.Pinned, actionPin)
+		c.detailToggle(p, b, &y, "消息通知", !r.Muted, actionMute)
+		c.detailButton(p, b, &y, "标记已读", actionRead)
+	}
 
 	c.drawDetailTools(p, b)
 	foot := "Matrix · " + c.status
@@ -154,8 +160,21 @@ func (c *Controller) clickDetail(x, y float32) {
 	if r.Unread > 0 {
 		rows++
 	}
+	if r.Invited {
+		rows++ // status line
+	}
 	actionY := y0 + float32(rows)*52 + 10 + 12
 	rel := y - actionY
+	if r.Invited {
+		switch {
+		case rel >= 0 && rel < 44:
+			c.handleInvite("accept", r.ID)
+		case rel >= 44 && rel < 88:
+			c.handleInvite("reject", r.ID)
+		}
+		c.tree.MarkDirty(c.tree.Root())
+		return
+	}
 	switch {
 	case rel >= 0 && rel < detailRowH:
 		c.setPinned(r.ID, !r.Pinned)
