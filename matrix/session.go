@@ -13,12 +13,17 @@ import (
 type Session struct {
 	Client *Client
 	Store  *Store
+	crypto *Crypto
 	txnSeq atomic.Uint64
 }
 
 func NewSession(c *Client, s *Store) *Session {
 	return &Session{Client: c, Store: s}
 }
+
+// AttachCrypto enables E2EE for this session. Nil leaves everything
+// plaintext, which is what demo mode and token-less runs use.
+func (s *Session) AttachCrypto(cr *Crypto) { s.crypto = cr }
 
 // Run long-polls /sync until the context is cancelled. Transient failures
 // back off instead of spinning a hot loop against an unreachable server.
@@ -29,7 +34,8 @@ func (s *Session) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		resp, err := s.Client.Sync(ctx, s.Store.Since())
+		since := s.Store.Since()
+		resp, err := s.Client.Sync(ctx, since)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -68,6 +74,11 @@ func (s *Session) Run(ctx context.Context) {
 		}
 		backoff = 500 * time.Millisecond
 		s.Store.SetConnected(true, "")
+		// to-device room keys must be consumed before the timeline that uses
+		// them is folded into the store.
+		if s.crypto != nil {
+			s.crypto.ProcessSync(ctx, resp, since)
+		}
 		s.Store.ApplySync(resp)
 		// Some servers answer the first /sync with no rooms at all. Ask once
 		// for the joined-room IDs so the list is not empty until a later sync.
@@ -94,7 +105,19 @@ func (s *Session) Send(ctx context.Context, roomID, body string) error {
 	}
 	txn := s.nextTxn()
 	s.Store.AddLocal(roomID, body, txn)
-	eventID, err := s.Client.Send(ctx, roomID, body, txn)
+
+	var eventID string
+	var err error
+	if s.crypto != nil && s.crypto.RoomEncrypted(roomID) {
+		content, encErr := s.crypto.EncryptText(ctx, roomID, body)
+		if encErr != nil {
+			s.Store.FailLocal(roomID, txn)
+			return encErr
+		}
+		eventID, err = s.Client.SendEvent(ctx, roomID, "m.room.encrypted", content, txn)
+	} else {
+		eventID, err = s.Client.Send(ctx, roomID, body, txn)
+	}
 	if err != nil {
 		s.Store.FailLocal(roomID, txn)
 		return err

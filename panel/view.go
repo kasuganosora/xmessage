@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/kasuganosora/ui/core"
 	"github.com/kasuganosora/ui/event"
 	uimath "github.com/kasuganosora/ui/math"
+	"github.com/kasuganosora/ui/render"
 	"github.com/kasuganosora/ui/widget"
 
 	"matrix-client/matrix"
@@ -32,12 +34,24 @@ type Controller struct {
 	demo    bool
 	ctx     context.Context
 
-	sidebar *surface
-	chat    *surface
-	detail  *surface
-	search  *widget.Input
-	compose *widget.Input
-	send    *widget.Button
+	sidebar  *surface
+	chat     *surface
+	detail   *surface
+	search   *widget.Input
+	compose  *widget.Input
+	send     *widget.Button
+	attach   *widget.Button
+	picker   *widget.FilePicker
+	pickerBG *surface
+	fileSrc  diskFileSource
+
+	pickerOpen   bool
+	thumbMu      sync.Mutex
+	thumbBytes   map[string][]byte
+	thumbLoading map[string]bool
+	thumbFailed  map[string]bool
+	thumbs       map[string]render.TextureHandle
+	thumbOrder   []string
 
 	rooms    []matrix.Room
 	messages map[string][]matrix.Message
@@ -88,9 +102,11 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 
 	c := &Controller{
 		tree: tree, cfg: cfg, root: root, store: store, session: session,
-		demo: demo, ctx: ctx, hoverRow: -1,
+		demo: demo, ctx: ctx, hoverRow: -1, fileSrc: newDiskFileSource(),
 		rooms: []matrix.Room{}, messages: map[string][]matrix.Message{},
-		detailOn: true,
+		detailOn:   true,
+		thumbBytes: map[string][]byte{}, thumbLoading: map[string]bool{}, thumbFailed: map[string]bool{},
+		thumbs: map[string]render.TextureHandle{},
 	}
 
 	c.sidebar = newSurface(tree, cfg, c.drawSidebar)
@@ -125,6 +141,20 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.send.OnClick(func() { c.sendMessage() })
 	parent.AppendChild(c.send)
 
+	c.attach = widget.NewButton(tree, "＋", cfg)
+	c.attach.SetFontSize(15)
+	c.attach.OnClick(func() { c.togglePicker() })
+	parent.AppendChild(c.attach)
+
+	// The picker is a real library widget; the surface behind it draws the
+	// frame and the close region, so nothing needs a native dialog.
+	c.pickerBG = newSurface(tree, cfg, c.drawPickerFrame)
+	c.picker = widget.NewFilePicker(tree, cfg)
+	c.picker.SetSource(c.fileSrc)
+	c.picker.OnOpen(func(virtual string, _ bool) { c.pickFile(virtual) })
+	parent.AppendChild(c.pickerBG)
+	parent.AppendChild(c.picker)
+
 	c.sidebar.onMouse(event.MouseClick, c.clickSidebar)
 	c.sidebar.onMouse(event.MouseMove, c.moveSidebar)
 	c.sidebar.On(event.MouseWheel, func(ev *event.Event) {
@@ -132,6 +162,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		tree.MarkDirty(tree.Root())
 	})
 	c.chat.onMouse(event.MouseClick, c.clickChat)
+	c.pickerBG.onMouse(event.MouseClick, c.clickPickerFrame)
 	c.detail.onMouse(event.MouseClick, c.clickDetail)
 	c.chat.On(event.MouseWheel, func(ev *event.Event) {
 		c.chatOff = clamp(c.chatOff+ev.WheelDY*30, 0, c.maxChatScroll())
@@ -226,8 +257,10 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.chat, f.leftW, 0, f.chatW, f.chatTop+f.chatH)
 	c.set(c.detail, w-f.rightW, 0, f.rightW, h)
 	c.set(c.search, 12, 12, f.leftW-24, f.searchH)
-	c.set(c.compose, f.leftW+16, f.chatTop+f.chatH+9, f.chatW-32-92, f.composerH-18)
+	c.set(c.compose, f.leftW+16, f.chatTop+f.chatH+9, f.chatW-32-92-44, f.composerH-18)
+	c.set(c.attach, f.leftW+f.chatW-16-124, f.chatTop+f.chatH+9, 40, f.composerH-18)
 	c.set(c.send, f.leftW+f.chatW-16-80, f.chatTop+f.chatH+9, 80, f.composerH-18)
+	c.placePicker(w, h)
 	// Keep the offset valid when the window (and therefore the transcript
 	// viewport) changes size. chatOff=0 stays bottom-anchored.
 	c.chatOff = clamp(c.chatOff, 0, c.maxChatScroll())

@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -12,29 +13,28 @@ import (
 // homeserver (e.g. a local Synapse). It is skipped unless the environment
 // explicitly points at one, so the normal test suite stays hermetic:
 //
-//	MATRIX_TEST_HOMESERVER=http://127.0.0.1:8008 \
+//	MATRIX_TEST_HOMESERVER=http://example.internal:8008 \
 //	MATRIX_TEST_USER=some-user MATRIX_TEST_PASSWORD=some-password \
 //	go test ./matrix -run TestRealHomeserver -v
 //
+// MATRIX_TEST_TOKEN may be used instead of the user/password pair to reuse an
+// existing device; that avoids Synapse's login rate limit on repeated runs.
 // Use a throwaway server/account: the test sends one real message into the
 // first joined room.
 func TestRealHomeserverEndToEnd(t *testing.T) {
 	server := os.Getenv("MATRIX_TEST_HOMESERVER")
+	token := os.Getenv("MATRIX_TEST_TOKEN")
 	user := os.Getenv("MATRIX_TEST_USER")
 	password := os.Getenv("MATRIX_TEST_PASSWORD")
-	if server == "" || user == "" || password == "" {
-		t.Skip("set MATRIX_TEST_HOMESERVER / MATRIX_TEST_USER / MATRIX_TEST_PASSWORD to run")
+	if server == "" || (token == "" && (user == "" || password == "")) {
+		t.Skip("set MATRIX_TEST_HOMESERVER and a token or user/password pair to run")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	c, err := NewClient(server, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Login(ctx, user, password); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	// loginReal honours retry_after_ms: repeated runs against a shared test
+	// homeserver otherwise trip its login rate limit for unrelated reasons.
+	c := loginReal(t, ctx, server, token, user, password)
 	who, err := c.Whoami(ctx)
 	if err != nil || who != c.UserID {
 		t.Fatalf("whoami = %q / %v", who, err)
@@ -65,7 +65,10 @@ func TestRealHomeserverEndToEnd(t *testing.T) {
 	st.ApplySync(next)
 
 	roomID := snap.Rooms[0].ID
-	body := "protocol integration check"
+	// A unique body keeps repeated runs on the same server independent:
+	// counting every historical row with a fixed body would look like a
+	// de-duplication bug when it is just leftover test traffic.
+	body := "protocol integration check " + fmt.Sprint(time.Now().UnixNano())
 	sess := NewSession(c, st)
 	if err := sess.Send(ctx, roomID, body); err != nil {
 		t.Fatalf("send: %v", err)
@@ -85,6 +88,12 @@ func TestRealHomeserverEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("echo sync: %v", err)
 	}
+	before := 0
+	for _, m := range st.Snapshot().Messages[roomID] {
+		if m.Body == body {
+			before++
+		}
+	}
 	st.ApplySync(echo)
 	count := 0
 	for _, m := range st.Snapshot().Messages[roomID] {
@@ -92,8 +101,8 @@ func TestRealHomeserverEndToEnd(t *testing.T) {
 			count++
 		}
 	}
-	if count != 1 {
-		t.Errorf("message appears %d times after echo, want 1", count)
+	if before != 1 || count != before {
+		t.Errorf("message appears %d times after echo, want the %d optimistic row", count, before)
 	}
 
 	ids, err := c.JoinedRooms(ctx)

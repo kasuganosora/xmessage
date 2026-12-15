@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,10 +30,14 @@ const maxSendRetries = 4
 // Client is a thin, dependency-free Matrix Client-Server API transport.
 // All calls take a context so the sync loop can be cancelled cleanly.
 type Client struct {
-	Server string // scheme + host, e.g. https://example.org
-	Token  string
-	UserID string
-	HTTP   *http.Client
+	Server   string // scheme + host, e.g. https://example.org
+	Token    string
+	UserID   string
+	DeviceID string // needed to address this device's Olm account
+	HTTP     *http.Client
+	// SyncTimeout is the long-poll timeout for incremental syncs. The
+	// initial sync always uses an immediate poll to get full room state.
+	SyncTimeout time.Duration
 }
 
 // NewClient normalises the homeserver URL and warns callers about a missing
@@ -54,7 +59,10 @@ func NewClient(server string, hc *http.Client) (*Client, error) {
 		// own timeout must be longer than the server-side poll timeout.
 		hc = &http.Client{Timeout: 45 * time.Second}
 	}
-	return &Client{Server: strings.TrimSuffix(u.String(), "/"), HTTP: hc}, nil
+	return &Client{
+		Server: strings.TrimSuffix(u.String(), "/"), HTTP: hc,
+		SyncTimeout: 30 * time.Second,
+	}, nil
 }
 
 // MatrixError is the JSON error body returned by a homeserver.
@@ -72,34 +80,31 @@ func (e *MatrixError) Error() string {
 	return fmt.Sprintf("Matrix %s (HTTP %d)", e.Code, e.Status)
 }
 
-// do performs one JSON request. Empty out means "discard the body".
-func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("序列化请求失败: %w", err)
-		}
-		reader = strings.NewReader(string(data))
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.Server+path, reader)
+const maxJSONBytes = 8 << 20
+
+// doBytes is the single HTTP path for JSON and binary bodies alike. Every
+// response is size-limited: /sync can be large, media can be larger, but an
+// unbounded read from an untrusted homeserver is never acceptable.
+func (c *Client) doBytes(ctx context.Context, method, path, contentType string,
+	body io.Reader, maxBytes int64) ([]byte, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.Server+path, body)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var m MatrixError
@@ -108,7 +113,28 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if m.Code == "" {
 			m.Code = "M_UNKNOWN"
 		}
-		return &m
+		return nil, resp.Header, &m
+	}
+	return data, resp.Header, nil
+}
+
+// do performs one JSON request. Empty out means "discard the body".
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("序列化请求失败: %w", err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	contentType := ""
+	if body != nil {
+		contentType = "application/json"
+	}
+	data, _, err := c.doBytes(ctx, method, path, contentType, reader, maxJSONBytes)
+	if err != nil {
+		return err
 	}
 	if out != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -140,14 +166,16 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if out.AccessToken == "" || out.UserID == "" {
 		return fmt.Errorf("登录响应缺少 access_token 或 user_id")
 	}
-	c.Token, c.UserID = out.AccessToken, out.UserID
+	c.Token, c.UserID, c.DeviceID = out.AccessToken, out.UserID, out.DeviceID
 	return nil
 }
 
-// Whoami validates a stored token and returns the user ID.
+// Whoami validates a stored token and returns the user ID. Modern servers
+// also report the device ID, which E2EE needs to label our own keys.
 func (c *Client) Whoami(ctx context.Context) (string, error) {
 	var out struct {
-		UserID string `json:"user_id"`
+		UserID   string `json:"user_id"`
+		DeviceID string `json:"device_id"`
 	}
 	if err := c.do(ctx, http.MethodGet, apiPrefix+"/account/whoami", nil, &out); err != nil {
 		return "", err
@@ -155,7 +183,7 @@ func (c *Client) Whoami(ctx context.Context) (string, error) {
 	if out.UserID == "" {
 		return "", fmt.Errorf("whoami 响应缺少 user_id")
 	}
-	c.UserID = out.UserID
+	c.UserID, c.DeviceID = out.UserID, out.DeviceID
 	return out.UserID, nil
 }
 
@@ -196,7 +224,9 @@ type JoinedRoom struct {
 	} `json:"unread_notifications"`
 }
 
-// SyncResponse is the subset of /sync the client consumes.
+// SyncResponse is the subset of /sync the client consumes. Raw keeps the
+// original bytes so the crypto layer can parse the same response into its
+// own event types without a second network round-trip.
 type SyncResponse struct {
 	NextBatch   string `json:"next_batch"`
 	AccountData struct {
@@ -211,6 +241,15 @@ type SyncResponse struct {
 		} `json:"invite"`
 		Leave map[string]json.RawMessage `json:"leave"`
 	} `json:"rooms"`
+	ToDevice struct {
+		Events []json.RawMessage `json:"events"`
+	} `json:"to_device"`
+	DeviceLists struct {
+		Changed []string `json:"changed"`
+		Left    []string `json:"left"`
+	} `json:"device_lists"`
+	DeviceOTKCount map[string]int  `json:"device_one_time_keys_count"`
+	Raw            json.RawMessage `json:"-"`
 }
 
 // Sync performs one long poll. An empty since triggers an initial (fast)
@@ -218,33 +257,55 @@ type SyncResponse struct {
 // this session stays consistent.
 func (c *Client) Sync(ctx context.Context, since string) (*SyncResponse, error) {
 	q := url.Values{}
-	q.Set("timeout", "30000")
+	timeout := c.SyncTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	q.Set("timeout", fmt.Sprint(timeout.Milliseconds()))
 	q.Set("filter", syncFilter)
 	if since != "" {
 		q.Set("since", since)
+	} else {
+		// A real homeserver treats a since-less long poll as "wait for new
+		// activity", returning only rooms that changed during that wait
+		// instead of the full joined-room state. The initial poll must be
+		// immediate so encryption state, membership and previews are complete.
+		q.Set("timeout", "0")
+	}
+	data, _, err := c.doBytes(ctx, http.MethodGet, apiPrefix+"/sync?"+q.Encode(), "", nil, maxJSONBytes)
+	if err != nil {
+		return nil, err
 	}
 	var out SyncResponse
-	if err := c.do(ctx, http.MethodGet, apiPrefix+"/sync?"+q.Encode(), nil, &out); err != nil {
-		return nil, err
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("解析响应失败: %w", err)
 	}
 	if out.NextBatch == "" {
 		return nil, fmt.Errorf("/sync 响应缺少 next_batch")
 	}
+	out.Raw = data
 	return &out, nil
 }
 
-// Send puts an m.room.message event. txnID is kept stable across retries,
-// which makes a retry of a rate-limited send idempotent: the homeserver
-// returns the same event_id instead of inserting a duplicate message.
+// Send puts an m.text event. txnID is kept stable across retries, which
+// makes a retry of a rate-limited send idempotent: the homeserver returns
+// the same event_id instead of inserting a duplicate message.
 func (c *Client) Send(ctx context.Context, roomID, body, txnID string) (string, error) {
+	return c.SendEvent(ctx, roomID, "m.room.message",
+		map[string]any{"msgtype": "m.text", "body": body}, txnID)
+}
+
+// SendEvent puts an arbitrary event. Media messages and encrypted events
+// use the same idempotent retry path as plain text.
+func (c *Client) SendEvent(ctx context.Context, roomID, eventType string,
+	content any, txnID string) (string, error) {
 	path := apiPrefix + "/rooms/" + url.PathEscape(roomID) +
-		"/send/m.room.message/" + url.PathEscape(txnID)
-	payload := map[string]any{"msgtype": "m.text", "body": body}
+		"/send/" + url.PathEscape(eventType) + "/" + url.PathEscape(txnID)
 	for attempt := 0; ; attempt++ {
 		var out struct {
 			EventID string `json:"event_id"`
 		}
-		err := c.do(ctx, http.MethodPut, path, payload, &out)
+		err := c.do(ctx, http.MethodPut, path, content, &out)
 		if err == nil {
 			return out.EventID, nil
 		}

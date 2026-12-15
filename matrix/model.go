@@ -31,6 +31,25 @@ type Room struct {
 	DisplayName map[string]string // user ID -> room display name
 }
 
+// Attachment describes media carried by an m.room.message event. URI always
+// points at the media repository; EncryptedFile is non-nil when the bytes at
+// that URI are ciphertext and must be decrypted with the event's file object.
+type Attachment struct {
+	URI           string
+	Kind          string // m.image / m.file / m.audio / m.video
+	Filename      string
+	MimeType      string
+	Size          int64
+	Width         int
+	Height        int
+	ThumbnailURI  string
+	EncryptedFile map[string]any
+	// ThumbnailFile is the encrypted thumbnail's own file object. Matrix
+	// encrypts thumbnails with a separate key; reusing EncryptedFile here
+	// would fail authentication on every thumbnail download.
+	ThumbnailFile map[string]any
+}
+
 // Message is one renderable timeline row. Matrix has many event types; the
 // ones that are not plain text are kept as a readable placeholder instead of
 // being dropped, so the transcript never silently loses an event.
@@ -46,6 +65,7 @@ type Message struct {
 	Pending    bool // optimistic local echo before the server acknowledges
 	Failed     bool
 	TxnID      string
+	Attachment *Attachment // nil for non-media events
 }
 
 // State is a detached snapshot for the UI.rooms and messages are copies, so a

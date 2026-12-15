@@ -66,13 +66,15 @@ func TestLoginSyncAndSendOverHTTP(t *testing.T) {
 	if err != nil || resp.NextBatch != "s1" {
 		t.Fatalf("sync = %+v / %v", resp, err)
 	}
-	if !strings.Contains(synced[0], "timeout=30000") || !strings.Contains(synced[0], "filter=") {
+	// A since-less long poll can return only recently changed rooms on a
+	// real homeserver, so the initial poll must be immediate.
+	if !strings.Contains(synced[0], "timeout=0") || !strings.Contains(synced[0], "filter=") {
 		t.Errorf("initial sync query = %q", synced[0])
 	}
 	if _, err := c.Sync(context.Background(), "s1"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(synced[1], "since=s1") {
+	if !strings.Contains(synced[1], "since=s1") || !strings.Contains(synced[1], "timeout=30000") {
 		t.Errorf("incremental sync query = %q", synced[1])
 	}
 	eventID, err := c.Send(context.Background(), "!r:example.org", "hello", "txn-9")

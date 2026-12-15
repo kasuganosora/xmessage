@@ -19,9 +19,10 @@ import (
 )
 
 type savedSession struct {
-	Server string `json:"server"`
-	UserID string `json:"user_id"`
-	Token  string `json:"access_token"`
+	Server   string `json:"server"`
+	UserID   string `json:"user_id"`
+	Token    string `json:"access_token"`
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 func sessionPath() string {
@@ -85,6 +86,7 @@ func main() {
 	width := flag.Int("width", 1280, "窗口宽度")
 	height := flag.Int("height", 800, "窗口高度")
 	logout := flag.Bool("logout", false, "删除已保存的访问令牌后退出")
+	noE2EE := flag.Bool("no-e2ee", false, "关闭端到端加密（故障排查用）")
 	flag.Parse()
 
 	if *logout {
@@ -141,7 +143,8 @@ func main() {
 				os.Exit(1)
 			}
 			if err := saveSession(*sessionFile, savedSession{
-				Server: client.Server, UserID: client.UserID, Token: client.Token,
+				Server: client.Server, UserID: client.UserID,
+				Token: client.Token, DeviceID: client.DeviceID,
 			}); err != nil {
 				fmt.Fprintln(os.Stderr, "保存令牌失败（本次仍可继续）：", err)
 			}
@@ -158,6 +161,19 @@ func main() {
 		}
 		store.SetIdentity(client.UserID, client.Server)
 		session = matrix.NewSession(client, store)
+		if !*noE2EE && client.DeviceID != "" {
+			statePath, pathErr := matrix.CryptoStorePath(client.UserID, client.DeviceID)
+			if pathErr == nil {
+				cr, cryptoErr := matrix.NewCrypto(ctx, client, store, client.DeviceID, statePath)
+				if cryptoErr != nil {
+					// Start in plaintext rather than crashing: unknown rooms
+					// will show an undecryptable placeholder.
+					fmt.Fprintln(os.Stderr, "端到端加密初始化失败：", cryptoErr)
+				} else {
+					session.AttachCrypto(cr)
+				}
+			}
+		}
 		go session.Run(ctx)
 	}
 

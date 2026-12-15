@@ -37,6 +37,9 @@ type Store struct {
 	connected   bool
 	lastErr     string
 	changed     chan struct{}
+	// decrypt is installed by the crypto layer. It turns m.room.encrypted
+	// into the cleartext event before the normal render path sees it.
+	decrypt func(roomID string, ev Event) (Event, bool)
 }
 
 func NewStore() *Store {
@@ -51,6 +54,14 @@ func NewStore() *Store {
 }
 
 func (s *Store) Changed() <-chan struct{} { return s.changed }
+
+// SetDecryptor installs the E2EE hook. It is called under the store lock, so
+// implementations must not call back into Store.
+func (s *Store) SetDecryptor(fn func(roomID string, ev Event) (Event, bool)) {
+	s.mu.Lock()
+	s.decrypt = fn
+	s.mu.Unlock()
+}
 
 func (s *Store) notify() {
 	select {
@@ -97,7 +108,28 @@ func (s *Store) Snapshot() State {
 		out.Rooms[i] = r
 	}
 	for id, ms := range s.messages {
-		out.Messages[id] = append([]Message(nil), ms...)
+		rows := make([]Message, len(ms))
+		copy(rows, ms)
+		for i := range rows {
+			if a := rows[i].Attachment; a != nil {
+				clone := *a
+				clone.EncryptedFile = cloneAnyMap(a.EncryptedFile)
+				clone.ThumbnailFile = cloneAnyMap(a.ThumbnailFile)
+				rows[i].Attachment = &clone
+			}
+		}
+		out.Messages[id] = rows
+	}
+	return out
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
 	}
 	return out
 }
@@ -340,6 +372,19 @@ func (s *Store) applyStateEvent(r *Room, names map[string]string, ev Event) {
 // room's preview fields. Unknown event types are skipped, not rendered as
 // blank bubbles.
 func (s *Store) appendEvent(id string, r *Room, names map[string]string, ev Event) {
+	if s.decrypt != nil && ev.Type == "m.room.encrypted" {
+		if plain, ok := s.decrypt(id, ev); ok {
+			ev = plain
+			// Keep the original event ID: read markers and dedup operate on
+			// the ciphertext event's ID, not on a synthetic one.
+		} else {
+			ev = Event{
+				Type: "m.room.message", EventID: ev.EventID, Sender: ev.Sender,
+				OriginServerTS: ev.OriginServerTS,
+				Content:        map[string]any{"msgtype": "m.notice", "body": "[加密消息无法解密]"},
+			}
+		}
+	}
 	msg, ok := eventMessage(ev, names, s.userID)
 	if !ok {
 		return
@@ -380,17 +425,17 @@ func eventMessage(ev Event, names map[string]string, self string) (Message, bool
 		}
 		if msgtype := ev.stringField("msgtype"); msgtype != "" {
 			m.Kind = msgtype
-			switch msgtype {
-			case "m.image":
-				m.Body = "[图片] " + m.Body
-			case "m.file":
-				m.Body = "[文件] " + m.Body
-			case "m.audio", "m.video":
-				m.Body = "[媒体] " + m.Body
+			m.Attachment = parseAttachment(ev.Content, msgtype)
+			if a := m.Attachment; a != nil {
+				label := a.Filename
+				if label == "" {
+					label = m.Body
+				}
+				m.Body = mediaLabel(msgtype, label)
 			}
 		}
 	case "m.room.encrypted":
-		m.Body = "[端到端加密消息，当前客户端不解密]"
+		m.Body = "[加密消息待解密]"
 	case "m.room.member":
 		who := SenderLabel(ev.Sender, names)
 		switch ev.stringField("membership") {
@@ -410,10 +455,91 @@ func eventMessage(ev Event, names map[string]string, self string) (Message, bool
 	default:
 		return m, false
 	}
-	if strings.TrimSpace(m.Body) == "" {
+	if strings.TrimSpace(m.Body) == "" && m.Attachment == nil {
 		return m, false
 	}
 	return m, true
+}
+
+func mediaLabel(kind, label string) string {
+	switch kind {
+	case "m.image":
+		return "[图片] " + label
+	case "m.video":
+		return "[视频] " + label
+	case "m.audio":
+		return "[语音] " + label
+	default:
+		return "[文件] " + label
+	}
+}
+
+var mediaMsgTypes = map[string]bool{
+	"m.image": true, "m.file": true, "m.audio": true, "m.video": true,
+}
+
+// parseAttachment reads the common message fields plus the "file" object
+// used by encrypted media. A media event without a usable URI is still a
+// renderable row (the UI shows a disabled card) rather than a dropped event.
+func parseAttachment(content map[string]any, msgtype string) *Attachment {
+	if !mediaMsgTypes[msgtype] {
+		return nil
+	}
+	a := &Attachment{Kind: msgtype}
+	info, _ := content["info"].(map[string]any)
+	file, _ := content["file"].(map[string]any)
+	if file != nil {
+		a.URI, _ = file["url"].(string)
+		a.EncryptedFile = cloneAnyMap(file)
+	} else {
+		a.URI, _ = content["url"].(string)
+	}
+	if name, _ := content["filename"].(string); name != "" {
+		a.Filename = name
+	} else {
+		a.Filename, _ = content["body"].(string)
+	}
+	// Encrypted media puts the cleartext mime type and dimensions in the
+	// event's info; the ciphertext URL lives in the file object.
+	if info != nil {
+		a.MimeType, _ = info["mimetype"].(string)
+		a.Size = jsonNumber(info["size"])
+		a.Width = int(jsonNumber(info["w"]))
+		a.Height = int(jsonNumber(info["h"]))
+	}
+	if enc, ok := content["thumbnail_file"].(map[string]any); ok {
+		a.ThumbnailURI, _ = enc["url"].(string)
+		a.ThumbnailFile = cloneAnyMap(enc)
+	} else {
+		a.ThumbnailURI, _ = content["thumbnail_url"].(string)
+		if a.ThumbnailURI == "" {
+			a.ThumbnailURI, _ = info["thumbnail_url"].(string)
+		}
+	}
+	if _, _, err := ParseMXC(a.URI); err != nil {
+		a.URI = ""
+	}
+	if a.ThumbnailURI != "" {
+		if _, _, err := ParseMXC(a.ThumbnailURI); err != nil {
+			a.ThumbnailURI = ""
+		}
+	}
+	return a
+}
+
+func jsonNumber(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	}
+	return 0
 }
 
 // typingUsers returns the typing list only when an m.typing EDU was present.
@@ -460,11 +586,34 @@ func derivedRoomName(id string, names map[string]string, self string) string {
 
 // AddLocal inserts an optimistic message before the network round trip.
 func (s *Store) AddLocal(roomID, body, txnID string) Message {
+	return s.addLocal(roomID, body, "m.text", nil, txnID)
+}
+
+// AddLocalAttachment is the media counterpart of AddLocal. The optimistic
+// row is shown while the bytes are uploaded; ResolveLocal replaces it with
+// the real event once the homeserver acknowledges it.
+func (s *Store) AddLocalAttachment(roomID string, a *Attachment, txnID string) Message {
+	name := "附件"
+	if a != nil && a.Filename != "" {
+		name = a.Filename
+	}
+	return s.addLocal(roomID, "[上传中] "+name, "m.file", a, txnID)
+}
+
+func (s *Store) addLocal(roomID, body, kind string, a *Attachment, txnID string) Message {
 	s.mu.Lock()
 	msg := Message{
 		ID: "local:" + txnID, TxnID: txnID, RoomID: roomID, Body: body,
-		TS: timeNowMS(), Kind: "m.text", Mine: true, Pending: true,
+		TS: timeNowMS(), Kind: kind, Mine: true, Pending: true,
 		Sender: s.userID, SenderName: SenderLabel(s.userID, s.names[roomID]),
+	}
+	if a != nil {
+		// The caller keeps filling in the upload result on its own copy;
+		// storing that pointer would race with Snapshot's detached clone.
+		clone := *a
+		clone.EncryptedFile = cloneAnyMap(a.EncryptedFile)
+		clone.ThumbnailFile = cloneAnyMap(a.ThumbnailFile)
+		msg.Attachment = &clone
 	}
 	s.messages[roomID] = append(s.messages[roomID], msg)
 	r := s.room(roomID)
@@ -498,11 +647,33 @@ func (s *Store) AddDemoMessage(roomID, sender, body string) {
 // ResolveLocal turns the optimistic row into the server's event. The echo
 // arriving later via /sync is ignored by matching the transaction ID.
 func (s *Store) ResolveLocal(roomID, txnID, eventID string) {
+	s.resolveLocal(roomID, txnID, eventID, nil)
+}
+
+// ResolveLocalAttachment is the media counterpart. Because the /sync echo
+// is deduplicated by event ID, the optimistic row itself must take on the
+// final label and attachment metadata (including the uploaded mxc URI).
+func (s *Store) ResolveLocalAttachment(roomID, txnID, eventID string, a *Attachment) {
+	s.resolveLocal(roomID, txnID, eventID, a)
+}
+
+func (s *Store) resolveLocal(roomID, txnID, eventID string, a *Attachment) {
 	s.mu.Lock()
 	ms := s.messages[roomID]
 	for i := range ms {
 		if ms[i].TxnID == txnID {
 			ms[i].Pending, ms[i].Failed = false, false
+			if a != nil {
+				ms[i].Kind = a.Kind
+				if ms[i].Kind == "" {
+					ms[i].Kind = AttachmentKind(a.MimeType)
+				}
+				ms[i].Body = mediaLabel(ms[i].Kind, a.Filename)
+				clone := *a
+				clone.EncryptedFile = cloneAnyMap(a.EncryptedFile)
+				clone.ThumbnailFile = cloneAnyMap(a.ThumbnailFile)
+				ms[i].Attachment = &clone
+			}
 			if eventID != "" {
 				ms[i].ID = eventID
 				s.seen[eventID] = true

@@ -11,6 +11,9 @@ const (
 	bubbleRadius = 12
 	maxBubbleW   = 440
 	dateChipH    = 26
+	mediaCardH   = 56
+	mediaCardW   = 230
+	thumbSize    = 48
 )
 
 type convBlock struct {
@@ -22,6 +25,7 @@ type convBlock struct {
 	lines      []string
 	bubbleW    float32
 	bubbleH    float32
+	media      bool
 }
 
 // conversationBlocks is the single source of truth for message geometry:
@@ -75,7 +79,16 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			if b.bubbleW < 64 {
 				b.bubbleW = 64
 			}
+			if m.Attachment != nil {
+				b.media = true
+				if b.bubbleW < mediaCardW {
+					b.bubbleW = mediaCardW
+				}
+			}
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(msgFontSize) + 12 + 15
+			if b.media {
+				b.bubbleH += mediaCardH + 6
+			}
 			gap := float32(10)
 			if m.Sender == lastSender && m.TS-lastTS < 5*60*1000 && m.TS >= lastTS {
 				gap = 3
@@ -236,6 +249,10 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	for i, line := range b.lines {
 		p.text(line, bx+11, by+7+float32(i)*lh, msgFontSize, b.bubbleW-22, fg, zText)
 	}
+	metaTop := by + b.bubbleH - 18
+	if b.media {
+		c.drawMediaCard(p, m.Attachment, bx+11, by+7+float32(len(b.lines))*lh, b.bubbleW-22, metaTop)
+	}
 	clock := clockTime(m.TS)
 	if m.Pending {
 		clock += "  ⋯"
@@ -245,7 +262,7 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		clock += "  ✓✓"
 	}
 	cw := p.measure(clock, 10)
-	p.text(clock, bx+b.bubbleW-11-cw, by+b.bubbleH-18, 10, 0, meta, zText)
+	p.text(clock, bx+b.bubbleW-11-cw, metaTop, 10, 0, meta, zText)
 	if m.Failed {
 		p.rect(uimath.NewRect(bx-12, by+b.bubbleH-20, 8, 8), light.badge, 4, zFill)
 	}
@@ -257,13 +274,14 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 func (c *Controller) clickChat(x, y float32) {
 	f := c.frame
 	by := (f.headerH - 30) / 2
-	if y < by || y > by+30 {
-		return
-	}
 	bx := f.leftW + f.chatW - 36 - 16
-	if x >= bx-4 && x <= bx+40 {
+	if y >= by && y <= by+30 && x >= bx-4 && x <= bx+40 {
 		c.detailOn = !c.detailOn
 		c.tree.MarkDirty(c.tree.Root())
+		return
+	}
+	if m := c.hitBubble(x, y); m != nil && m.Attachment != nil {
+		c.downloadAttachment(*m)
 	}
 }
 
