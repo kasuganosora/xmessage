@@ -89,24 +89,36 @@ type Controller struct {
 	loginPass   *widget.Input
 	loginToken  *widget.Input
 
-	verify       matrix.VerificationState
-	threadMu     sync.Mutex
-	threadRoom   string
-	threadRoot   string
-	threadMsgs   []matrix.Message
-	threadPage   int
-	pushMu       sync.RWMutex
-	pushRules    map[string][]matrix.PushRule
-	uploadMu     sync.Mutex
-	uploadName   string
-	uploadSent   int64
-	uploadTotal  int64
-	uploadCancel context.CancelFunc
-	lastNotifyTS int64
-	notifyInit   bool
-	hist         historyState
-	presence     map[string]string
-	presenceMu   sync.RWMutex
+	verify     matrix.VerificationState
+	threadMu   sync.Mutex
+	threadRoom string
+	threadRoot string
+	threadMsgs []matrix.Message
+	threadPage int
+	// Thread notification preference (MSC4306), guarded by threadMu.
+	threadSubscribed bool
+	threadAuto       bool
+	threadSubKnown   bool
+	pushMu           sync.RWMutex
+	pushRules        map[string][]matrix.PushRule
+	pushEditor       pushRuleEditor
+	dirFilter        directoryFilter
+	spaceGraph       spaceGraphState
+	srvSearch        serverSearchState
+	playerMu         sync.Mutex
+	player           *playerState
+	dropMu           sync.Mutex
+	dropQueue        []string
+	dropBusy         int
+	uploadMu         sync.Mutex
+	uploads          map[string]*uploadJob
+	uploadSeq        int
+	nextDropJob      bool
+	lastNotifyTS     int64
+	notifyInit       bool
+	hist             historyState
+	presence         map[string]string
+	presenceMu       sync.RWMutex
 
 	pickerOpen   bool
 	thumbMu      sync.Mutex
@@ -170,6 +182,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		rooms:    []matrix.Room{}, messages: map[string][]matrix.Message{},
 		detailOn:   true,
 		presence:   map[string]string{},
+		uploads:    map[string]*uploadJob{},
 		thumbBytes: map[string][]byte{}, thumbLoading: map[string]bool{}, thumbFailed: map[string]bool{},
 		thumbs: map[string]render.TextureHandle{},
 	}
@@ -268,6 +281,9 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	}
 
 	c.overlay.onMouse(event.MouseClick, c.clickOverlay)
+	c.overlay.onMouse(event.MouseDown, c.spaceGraphMouseDown)
+	c.overlay.onMouse(event.MouseMove, c.spaceGraphMouseMove)
+	c.overlay.onMouse(event.MouseUp, c.spaceGraphMouseUp)
 	c.chat.On(event.MouseDown, func(ev *event.Event) {
 		if ev.Button != event.MouseButtonRight {
 			return

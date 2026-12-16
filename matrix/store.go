@@ -49,20 +49,24 @@ type Store struct {
 	// decrypt is installed by the crypto layer. It turns m.room.encrypted
 	// into the cleartext event before the normal render path sees it.
 	decrypt func(roomID string, ev Event) (Event, bool)
+	// threadUnread is room ID -> thread root ID -> notification count, folded
+	// from /sync's unread_thread_notifications (MSC3773).
+	threadUnread map[string]map[string]int
 	// search holds the optional derived full-text index.
 	search searchIndex
 }
 
 func NewStore() *Store {
 	return &Store{
-		messages:    make(map[string][]Message),
-		names:       make(map[string]map[string]string),
-		members:     make(map[string]map[string]bool),
-		directRooms: make(map[string]bool),
-		receipts:    make(map[string]map[string]string),
-		seen:        make(map[string]bool),
-		history:     make(map[string]string),
-		changed:     make(chan struct{}, 1),
+		messages:     make(map[string][]Message),
+		names:        make(map[string]map[string]string),
+		members:      make(map[string]map[string]bool),
+		directRooms:  make(map[string]bool),
+		receipts:     make(map[string]map[string]string),
+		threadUnread: make(map[string]map[string]int),
+		seen:         make(map[string]bool),
+		history:      make(map[string]string),
+		changed:      make(chan struct{}, 1),
 	}
 }
 
@@ -177,12 +181,34 @@ func (s *Store) Snapshot() State {
 			rows[i].Edits = append([]string(nil), rows[i].Edits...)
 			rows[i].Pinned = pinned[rows[i].ID]
 			rows[i].ThreadCount = threadCounts[rows[i].ID]
+			rows[i].ThreadUnread = s.threadUnread[id][rows[i].ID]
 			rows[i].ReadBy = append([]string(nil), byEvent[rows[i].ID]...)
 			sort.Strings(rows[i].ReadBy)
 		}
 		out.Messages[id] = rows
 	}
 	return out
+}
+
+// ThreadUnreadCount is the server-provided badge for one thread root.
+func (s *Store) ThreadUnreadCount(roomID, rootID string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.threadUnread[roomID][rootID]
+}
+
+// ClearThreadUnread removes the local badge immediately after the user reads
+// the thread; the next /sync carries the authoritative count.
+func (s *Store) ClearThreadUnread(roomID, rootID string) {
+	s.mu.Lock()
+	if counts := s.threadUnread[roomID]; counts != nil {
+		delete(counts, rootID)
+		if len(counts) == 0 {
+			delete(s.threadUnread, roomID)
+		}
+	}
+	s.mu.Unlock()
+	s.notify()
 }
 
 func cloneAnyMap(in map[string]any) map[string]any {
@@ -299,10 +325,8 @@ func (s *Store) ApplySync(resp *SyncResponse) {
 			// A long poll can deliver the echo before the /send HTTP response
 			// resolves the optimistic row; only swallow it when that row is
 			// still there, otherwise render it as a normal event.
-			if txn := ev.Unsigned.TransactionID; txn != "" && s.ackSyncLocked(id, txn) {
-				if ev.EventID != "" {
-					s.seen[ev.EventID] = true
-				}
+			if txn := ev.Unsigned.TransactionID; txn != "" &&
+				s.ackSyncLocked(id, txn, ev.EventID, ev.Content) {
 				continue
 			}
 			// State events can also arrive on the timeline; they still update
@@ -314,6 +338,19 @@ func (s *Store) ApplySync(resp *SyncResponse) {
 		}
 		r.Unread = joined.Unread.NotificationCount
 		r.Highlight = joined.Unread.HighlightCount
+		// The server sends only the threads whose counts changed in this
+		// sync; a zero/absent entry clears the local badge.
+		counts := make(map[string]int, len(joined.UnreadThread))
+		for root, n := range joined.UnreadThread {
+			if n.NotificationCount > 0 || n.HighlightCount > 0 {
+				counts[root] = n.NotificationCount + n.HighlightCount
+			}
+		}
+		if len(counts) == 0 {
+			delete(s.threadUnread, id)
+		} else {
+			s.threadUnread[id] = counts
+		}
 		// Ephemeral EDUs are sent only when they change. A room appearing in
 		// join for an unrelated reason must not wipe an active typing indicator.
 		if typing, ok := typingUsers(joined.Ephemeral.Events, names); ok {
@@ -552,6 +589,10 @@ func (s *Store) appendEvent(id string, r *Room, names map[string]string, ev Even
 		key = id + "\x00" + msg.TxnID
 	}
 	if key != "" && s.seen[key] {
+		// A /sync echo of an optimistic row (or a /messages row seen twice)
+		// is deduplicated, but the first copy may be missing details that
+		// only the wire event carries. Backfill them instead of dropping them.
+		s.enrichExistingLocked(id, msg)
 		return
 	}
 	if key != "" {
@@ -565,6 +606,25 @@ func (s *Store) appendEvent(id string, r *Room, names map[string]string, ev Even
 		r.LastTS = msg.TS
 		r.LastBody = msg.Body
 		r.LastSender = msg.SenderName
+	}
+}
+
+// enrichExistingLocked fills fields a deduplicated event can add to an
+// already stored row. Optimistic rows are created before the send returns, so
+// format/formatted_body and the reply target only arrive with the /sync echo.
+func (s *Store) enrichExistingLocked(roomID string, msg Message) {
+	ms := s.messages[roomID]
+	for i := range ms {
+		if ms[i].ID != msg.ID {
+			continue
+		}
+		if ms[i].Format == "" && msg.Format != "" {
+			ms[i].Format, ms[i].Formatted = msg.Format, msg.Formatted
+		}
+		if ms[i].ReplyTo == "" && msg.ReplyTo != "" {
+			ms[i].ReplyTo = msg.ReplyTo
+		}
+		return
 	}
 }
 
@@ -731,6 +791,7 @@ func parseAttachment(content map[string]any, msgtype string) *Attachment {
 	if info != nil {
 		a.MimeType, _ = info["mimetype"].(string)
 		a.Size = jsonNumber(info["size"])
+		a.Duration = int(jsonNumber(info["duration"]))
 		a.Width = int(jsonNumber(info["w"]))
 		a.Height = int(jsonNumber(info["h"]))
 	}
@@ -859,7 +920,14 @@ func derivedRoomName(id string, names map[string]string, self string) string {
 
 // AddLocal inserts an optimistic message before the network round trip.
 func (s *Store) AddLocal(roomID, body, txnID string) Message {
-	return s.addLocal(roomID, body, "m.text", nil, txnID)
+	return s.addLocal(roomID, body, "m.text", nil, "", txnID)
+}
+
+// AddLocalFormatted is AddLocal for a composer message that also carries a
+// formatted_body. The optimistic row renders with the same styles as the
+// eventual /sync echo, so sending a Markdown message never flashes plain text.
+func (s *Store) AddLocalFormatted(roomID, body, formatted, txnID string) Message {
+	return s.addLocal(roomID, body, "m.text", nil, formatted, txnID)
 }
 
 // AddLocalAttachment is the media counterpart of AddLocal. The optimistic
@@ -870,15 +938,18 @@ func (s *Store) AddLocalAttachment(roomID string, a *Attachment, txnID string) M
 	if a != nil && a.Filename != "" {
 		name = a.Filename
 	}
-	return s.addLocal(roomID, "[上传中] "+name, "m.file", a, txnID)
+	return s.addLocal(roomID, "[上传中] "+name, "m.file", a, "", txnID)
 }
 
-func (s *Store) addLocal(roomID, body, kind string, a *Attachment, txnID string) Message {
+func (s *Store) addLocal(roomID, body, kind string, a *Attachment, formatted, txnID string) Message {
 	s.mu.Lock()
 	msg := Message{
 		ID: "local:" + txnID, TxnID: txnID, RoomID: roomID, Body: body,
 		TS: timeNowMS(), Kind: kind, Mine: true, Pending: true,
 		Sender: s.userID, SenderName: SenderLabel(s.userID, s.names[roomID]),
+	}
+	if formatted != "" {
+		msg.Format, msg.Formatted = FormatHTML, formatted
 	}
 	if a != nil {
 		// The caller keeps filling in the upload result on its own copy;
@@ -969,30 +1040,37 @@ func (s *Store) FailLocal(roomID, txnID string) {
 	s.notify()
 }
 
-// AckSync removes a pending echo whose server event arrived on /sync.
-func (s *Store) AckSync(roomID, txnID string) {
+// AckSync resolves a pending echo whose server event arrived on /sync.
+func (s *Store) AckSync(roomID, txnID, eventID string, content map[string]any) {
 	s.mu.Lock()
-	s.ackSyncLocked(roomID, txnID)
+	s.ackSyncLocked(roomID, txnID, eventID, content)
 	s.mu.Unlock()
 	s.notify()
 }
 
-// ackSyncLocked must be called with s.mu held. It reports whether a pending
-// row was actually removed so a /sync echo that outran the /send response can
-// still be rendered instead of being swallowed.
-func (s *Store) ackSyncLocked(roomID, txnID string) bool {
+// ackSyncLocked resolves an optimistic row from its /sync echo. The old
+// behaviour deleted the row and dropped the echo, so a long poll that beat
+// the /send response made the user's own message disappear. Keep the row,
+// give it the server event ID, and backfill any formatting the echo carries.
+func (s *Store) ackSyncLocked(roomID, txnID, eventID string, content map[string]any) bool {
 	ms := s.messages[roomID]
-	out := ms[:0]
-	removed := false
-	for _, m := range ms {
-		if m.Pending && m.TxnID == txnID {
-			removed = true
+	for i := range ms {
+		if !ms[i].Pending || ms[i].TxnID != txnID {
 			continue
 		}
-		out = append(out, m)
+		ms[i].Pending, ms[i].Failed = false, false
+		if eventID != "" {
+			ms[i].ID = eventID
+			s.seen[eventID] = true
+		}
+		format, _ := content["format"].(string)
+		formatted, _ := content["formatted_body"].(string)
+		if ms[i].Format == "" && format != "" {
+			ms[i].Format, ms[i].Formatted = format, formatted
+		}
+		return true
 	}
-	s.messages[roomID] = out
-	return removed
+	return false
 }
 
 // pruneSeenLocked keeps event de-duplication bounded for long-running

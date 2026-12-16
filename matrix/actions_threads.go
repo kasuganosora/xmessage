@@ -38,8 +38,12 @@ func (s *Session) SendThreadReply(ctx context.Context, roomID, rootID, body stri
 	if prevID == "" {
 		prevID = rootID
 	}
-	return s.SendEventContent(ctx, roomID, event.EventMessage,
-		ThreadContent(body, rootID, prevID, quoted))
+	plain, formatted := s.formatText(body)
+	content := ThreadContent(plain, rootID, prevID, quoted)
+	if formatted != "" {
+		AddFormatted(content, quoteFallbackHTML(content["body"].(string))+formatted)
+	}
+	return s.SendEventContent(ctx, roomID, event.EventMessage, content)
 }
 
 // ThreadReplies loads the thread from /relations and converts the events to
@@ -80,4 +84,40 @@ func (s *Session) ThreadMessages(ctx context.Context, roomID, rootID string) []M
 		return local
 	}
 	return MergeThreadMessages(local, remote)
+}
+
+// Thread subscription / notification preference facades. The UI only sees
+// detached booleans and never builds the unstable MSC4306 path.
+func (s *Session) ThreadSubscription(ctx context.Context, roomID, rootID string) (bool, bool, error) {
+	if err := s.requireClient(); err != nil {
+		return false, false, err
+	}
+	return s.Client.ThreadSubscription(ctx, roomID, rootID)
+}
+
+func (s *Session) SubscribeThread(ctx context.Context, roomID, rootID string) error {
+	if err := s.requireClient(); err != nil {
+		return err
+	}
+	return s.Client.SubscribeThread(ctx, roomID, rootID)
+}
+
+func (s *Session) UnsubscribeThread(ctx context.Context, roomID, rootID string) error {
+	if err := s.requireClient(); err != nil {
+		return err
+	}
+	return s.Client.UnsubscribeThread(ctx, roomID, rootID)
+}
+
+// MarkThreadRead sends the thread-scoped receipt and clears the local badge
+// immediately; the next /sync supplies the authoritative count.
+func (s *Session) MarkThreadRead(ctx context.Context, roomID, rootID, eventID string) error {
+	if err := s.requireClient(); err != nil {
+		return err
+	}
+	err := s.Client.MarkThreadRead(ctx, roomID, rootID, eventID)
+	if err == nil {
+		s.Store.ClearThreadUnread(roomID, rootID)
+	}
+	return err
 }

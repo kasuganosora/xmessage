@@ -21,6 +21,11 @@ func (c *Controller) threadSendRect(b uimath.Rect) uimath.Rect {
 	return uimath.NewRect(b.X+b.Width-120, b.Y+b.Height-60, 100, 34)
 }
 
+// threadSubscribeRect is the per-thread notification preference toggle.
+func (c *Controller) threadSubscribeRect(b uimath.Rect) uimath.Rect {
+	return uimath.NewRect(b.X+20, b.Y+b.Height-60, 140, 34)
+}
+
 func (c *Controller) threadPageRect(b uimath.Rect, i int) uimath.Rect {
 	return uimath.NewRect(b.X+20+float32(i)*110, b.Y+444, 100, 28)
 }
@@ -39,9 +44,7 @@ func (c *Controller) setThreadMessages(ms []matrix.Message) {
 	c.threadMu.Lock()
 	c.threadMsgs = ms
 	c.threadMu.Unlock()
-	if c.tree != nil {
-		c.tree.MarkDirty(c.tree.Root())
-	}
+	c.postUI(c.markDirty)
 }
 
 func (c *Controller) threadRootMessage() (matrix.Message, bool) {
@@ -102,7 +105,7 @@ func (c *Controller) hitThreadChip(x, y float32) (string, bool) {
 			cy += blk.h
 			continue
 		}
-		if blk.msg != nil && !blk.system && blk.threadN > 0 {
+		if blk.msg != nil && !blk.system && (blk.threadN > 0 || blk.threadUnread > 0) {
 			chipTop := cy + blk.bubbleH - 40
 			if y >= chipTop && y <= chipTop+18 {
 				bx := c.frame.leftW + 16
@@ -134,15 +137,99 @@ func (c *Controller) openThreadRoom(roomID, rootID string) {
 	c.threadPage = 0
 	c.ovInput = ""
 	c.setThreadMessages(c.store.ThreadMessages(roomID, rootID))
+	c.threadMu.Lock()
+	c.threadSubscribed, c.threadAuto, c.threadSubKnown = false, false, false
+	c.threadMu.Unlock()
 	c.openOverlay(ovThread, "话题讨论")
 	c.modalInput.SetValue("")
 	c.modalInput.SetPlaceholder("回复话题…")
 	if c.session == nil || c.demo {
 		return
 	}
+	c.store.ClearThreadUnread(roomID, rootID)
 	go func() {
 		c.setThreadMessages(c.session.ThreadMessages(c.ctx, roomID, rootID))
+		c.markThreadRead(roomID, rootID)
+		subscribed, automatic, err := c.session.ThreadSubscription(c.ctx, roomID, rootID)
+		c.postUI(func() {
+			c.threadMu.Lock()
+			c.threadSubKnown = err == nil
+			c.threadSubscribed, c.threadAuto = subscribed, automatic
+			c.threadMu.Unlock()
+			c.markDirty()
+			if err != nil {
+				c.showToast("无法读取话题通知偏好：" + err.Error())
+			}
+		})
 	}()
+}
+
+// markThreadRead posts an m.read receipt scoped to the thread root. Synapse
+// requires the event ID to belong to that thread, so use the newest known
+// reply (or the root when no replies exist).
+func (c *Controller) markThreadRead(roomID, rootID string) {
+	if c.session == nil {
+		return
+	}
+	eventID := rootID
+	for _, m := range c.threadSnapshot() {
+		if m.ThreadRoot == rootID || m.ID == rootID {
+			if m.TS > 0 {
+				eventID = m.ID
+			}
+		}
+	}
+	if err := c.session.MarkThreadRead(c.ctx, roomID, rootID, eventID); err != nil {
+		c.postUI(func() { c.showToast("话题已读回执失败：" + err.Error()) })
+	}
+}
+
+func (c *Controller) toggleThreadSubscription() {
+	if c.session == nil || c.demo {
+		c.showToast("演示模式不能修改话题通知偏好")
+		return
+	}
+	c.threadMu.Lock()
+	subscribed := c.threadSubscribed
+	auto := c.threadAuto
+	c.threadMu.Unlock()
+	room, root := c.threadRoom, c.threadRoot
+	go func() {
+		var err error
+		if subscribed || auto {
+			err = c.session.UnsubscribeThread(c.ctx, room, root)
+		} else {
+			err = c.session.SubscribeThread(c.ctx, room, root)
+		}
+		c.postUI(func() {
+			if err != nil {
+				c.showToast("修改话题通知偏好失败：" + err.Error())
+				return
+			}
+			c.threadMu.Lock()
+			c.threadSubscribed = !subscribed && !auto
+			c.threadAuto = false
+			c.threadSubKnown = true
+			c.threadMu.Unlock()
+			c.showToast("已更新话题通知偏好")
+			c.markDirty()
+		})
+	}()
+}
+
+func (c *Controller) threadSubscriptionLabel() string {
+	c.threadMu.Lock()
+	defer c.threadMu.Unlock()
+	switch {
+	case c.threadAuto:
+		return "✓ 自动订阅中"
+	case c.threadSubscribed:
+		return "✓ 已订阅通知"
+	case !c.threadSubKnown:
+		return "读取通知偏好…"
+	default:
+		return "○ 订阅话题通知"
+	}
 }
 
 func (c *Controller) drawThread(p *painter, b uimath.Rect) {
@@ -163,6 +250,10 @@ func (c *Controller) drawThread(p *painter, b uimath.Rect) {
 		p.text("还没有回复；在下方输入框开启话题", b.X+24, b.Y+150, 12, b.Width-48, light.muted, zText)
 	} else {
 		p.text("共 "+itoa(len(replies))+" 条回复", b.X+20, b.Y+122, 10, b.Width-40, light.muted, zText)
+	}
+	if n := c.store.ThreadUnreadCount(c.threadRoom, c.threadRoot); n > 0 {
+		p.text(itoa(n)+" 条未读（打开话题时已发已读回执）", b.X+20, b.Y+108,
+			10, b.Width-40, light.accent, zText)
 	}
 	for i, m := range c.visibleThreadReplies() {
 		r := c.threadReplyRect(b, i)
@@ -190,6 +281,9 @@ func (c *Controller) drawThread(p *painter, b uimath.Rect) {
 		p.text("第 "+itoa(c.threadPage+1)+"/"+itoa(pages)+" 页", b.X+250, b.Y+451,
 			10, b.Width-280, light.muted, zText)
 	}
+	sub := c.threadSubscribeRect(b)
+	p.rect(sub, light.hover, 8, zFill)
+	p.text(c.threadSubscriptionLabel(), sub.X+10, sub.Y+9, 10, sub.Width-16, light.accent, zText)
 	send := c.threadSendRect(b)
 	p.rect(send, light.accent, 8, zFill)
 	p.text("发送回复", send.X+14, send.Y+8, 12, send.Width-16, light.accentText, zText)
@@ -204,6 +298,10 @@ func (c *Controller) clickThread(x, y float32, b uimath.Rect) bool {
 	}
 	if inRect(x, y, c.threadSendRect(b)) {
 		c.sendThreadReply()
+		return true
+	}
+	if inRect(x, y, c.threadSubscribeRect(b)) {
+		c.toggleThreadSubscription()
 		return true
 	}
 	if c.threadPages() > 1 {
@@ -238,11 +336,12 @@ func (c *Controller) sendThreadReply() {
 	room, root := c.threadRoom, c.threadRoot
 	go func() {
 		if _, err := c.session.SendThreadReply(c.ctx, room, root, text); err != nil {
-			c.showToast("话题回复失败：" + err.Error())
+			c.postUI(func() { c.showToast("话题回复失败：" + err.Error()) })
 			return
 		}
 		c.setThreadMessages(c.session.ThreadMessages(c.ctx, room, root))
-		c.showToast("已发送话题回复")
+		c.markThreadRead(room, root)
+		c.postUI(func() { c.showToast("已发送话题回复") })
 	}()
 }
 

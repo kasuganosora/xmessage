@@ -25,6 +25,7 @@ func (c *Controller) appSettingsRows() []overlayRow {
 		{Key: "set:font_sdf", Label: "SDF 字形图集 " + on(s.FontSDF), Sub: "需重启生效；与启动参数 -sdf 二选一"},
 		{Key: "set:e2ee", Label: "端到端加密 " + on(s.E2EE), Sub: "需重启生效；关闭后加密房间显示无法解密"},
 		{Key: "set:encrypt_local_history", Label: "本地历史加密 " + on(s.EncryptLocalHistory), Sub: "用会话令牌派生密钥加密落盘历史，需重启"},
+		{Key: "set:encrypt_settings", Label: "设置文件加密 " + on(s.EncryptSettings), Sub: "AES-GCM 加密 settings.json，密钥存同目录 settings.key（0600）"},
 		{Key: "set:backend", Label: "渲染后端：" + s.Backend, Sub: "由启动参数 -backend 决定，此处仅供查看"},
 		{Key: "set:pushrules", Label: "服务端通知规则", Sub: "查看 / 启用停用规则，添加关键词高亮"},
 		{Key: "set:login", Label: "登录 / 切换账号", Sub: "打开登录界面，也可以进入离线演示"},
@@ -101,6 +102,8 @@ func (c *Controller) settingsAction(key string) {
 		s.E2EE = !s.E2EE
 	case "encrypt_local_history":
 		s.EncryptLocalHistory = !s.EncryptLocalHistory
+	case "encrypt_settings":
+		s.EncryptSettings = !s.EncryptSettings
 	case "reset":
 		s = DefaultSettings()
 	case "pushrules":

@@ -55,6 +55,14 @@ func (s *Session) SendAttachment(ctx context.Context, roomID, path string) error
 // optimistic row is marked failed so the UI can offer a retry.
 func (s *Session) SendAttachmentWithProgress(ctx context.Context, roomID, path string,
 	onProgress func(sent, total int64)) error {
+	return s.SendAttachmentWithTxn(ctx, roomID, path, onProgress, nil)
+}
+
+// SendAttachmentWithTxn is SendAttachmentWithProgress plus a hook that reports
+// the transaction ID of the optimistic row. The UI uses it to bind a progress
+// bar and a per-item cancel action to the exact row the user sees.
+func (s *Session) SendAttachmentWithTxn(ctx context.Context, roomID, path string,
+	onProgress func(sent, total int64), onTxn func(string)) error {
 	if s.Client == nil {
 		return fmt.Errorf("未连接 homeserver（当前为演示模式）")
 	}
@@ -72,6 +80,9 @@ func (s *Session) SendAttachmentWithProgress(ctx context.Context, roomID, path s
 	txn := s.nextTxn()
 	preview := &Attachment{Kind: kind, Filename: filename, MimeType: mimeType, Size: int64(len(data))}
 	s.Store.AddLocalAttachment(roomID, preview, txn)
+	if onTxn != nil {
+		onTxn(txn)
+	}
 
 	resolve := func(eventID string) {
 		s.Store.ResolveLocalAttachment(roomID, txn, eventID, preview)

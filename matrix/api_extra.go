@@ -135,32 +135,77 @@ type PublicRoomsPage struct {
 	Estimate int          `json:"total_room_count_estimate"`
 }
 
-// PublicRoomsPaged is the paginated form of PublicRooms. `since` is the
-// next_batch token of the previous page.
-func (c *Client) PublicRoomsPaged(ctx context.Context, server, search, since string, limit int) (*PublicRoomsPage, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
+// DirectoryQuery is the full filter set for /publicRooms. RoomType is one of
+// "" (all), "m.space" (spaces only) or "room" (ordinary rooms only). The
+// Matrix filter uses room_types: [null] for ordinary rooms, so the JSON value
+// must be an explicit null rather than an empty string.
+type DirectoryQuery struct {
+	Server   string
+	Search   string
+	Since    string
+	Limit    int
+	RoomType string
+}
+
+func (q DirectoryQuery) Normalized() DirectoryQuery {
+	if q.Limit <= 0 || q.Limit > 100 {
+		q.Limit = 20
 	}
-	q := url.Values{}
-	if server != "" {
-		q.Set("server", server)
+	if q.RoomType != "m.space" && q.RoomType != "room" {
+		q.RoomType = ""
 	}
-	if since != "" {
-		q.Set("since", since)
+	q.Server = strings.TrimSpace(q.Server)
+	q.Search = strings.TrimSpace(q.Search)
+	return q
+}
+
+func (q DirectoryQuery) filterBody() map[string]any {
+	body := map[string]any{"limit": q.Limit}
+	filter := map[string]any{}
+	if q.Search != "" {
+		filter["generic_search_term"] = q.Search
 	}
-	body := map[string]any{"limit": limit}
-	if search != "" {
-		body["filter"] = map[string]any{"generic_search_term": search}
+	switch q.RoomType {
+	case "m.space":
+		filter["room_types"] = []any{"m.space"}
+	case "room":
+		filter["room_types"] = []any{nil}
+	}
+	if len(filter) > 0 {
+		body["filter"] = filter
+	}
+	return body
+}
+
+// PublicRoomsFiltered applies server, keyword, room type and page size in one
+// request. Keeping them in one body matters: room_types and
+// generic_search_term are both fields of the same filter object.
+func (c *Client) PublicRoomsFiltered(ctx context.Context, query DirectoryQuery) (*PublicRoomsPage, error) {
+	q := query.Normalized()
+	values := url.Values{}
+	if q.Server != "" {
+		values.Set("server", q.Server)
+	}
+	if q.Since != "" {
+		values.Set("since", q.Since)
 	}
 	path := apiPrefix + "/publicRooms"
-	if len(q) > 0 {
-		path += "?" + q.Encode()
+	if len(values) > 0 {
+		path += "?" + values.Encode()
 	}
 	var out PublicRoomsPage
-	if err := c.do(ctx, http.MethodPost, path, body, &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, q.filterBody(), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// PublicRoomsPaged is the paginated form of PublicRooms. `since` is the
+// next_batch token of the previous page.
+func (c *Client) PublicRoomsPaged(ctx context.Context, server, search, since string, limit int) (*PublicRoomsPage, error) {
+	return c.PublicRoomsFiltered(ctx, DirectoryQuery{
+		Server: server, Search: search, Since: since, Limit: limit,
+	})
 }
 
 // SetDisplayName / SetAvatarURL / SetPresence write the local user's own

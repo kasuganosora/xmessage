@@ -23,7 +23,10 @@ const apiPrefix = "/_matrix/client/v3"
 // not render them and they can dominate the initial payload.
 const syncFilter = `{"presence":{"not_types":["m.presence"]},` +
 	`"account_data":{"not_types":["m.push_rules"]},` +
-	`"room":{"timeline":{"limit":30},"state":{"lazy_load_members":true}}}`
+	// unread_thread_notifications (MSC3773, stable in recent Synapse) asks
+	// the server for per-thread notification/highlight counts instead of
+	// folding them into the main room count.
+	`"room":{"timeline":{"limit":30,"unread_thread_notifications":true},"state":{"lazy_load_members":true}}}`
 
 const maxSendRetries = 4
 
@@ -242,6 +245,11 @@ type JoinedRoom struct {
 		NotificationCount int `json:"notification_count"`
 		HighlightCount    int `json:"highlight_count"`
 	} `json:"unread_notifications"`
+	// UnreadThread maps a thread root event ID to its notification counts.
+	UnreadThread map[string]struct {
+		NotificationCount int `json:"notification_count"`
+		HighlightCount    int `json:"highlight_count"`
+	} `json:"unread_thread_notifications"`
 }
 
 // SyncResponse is the subset of /sync the client consumes. Raw keeps the

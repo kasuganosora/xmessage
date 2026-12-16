@@ -26,7 +26,8 @@ func (c *Controller) rowsFor(kind int) []overlayRow {
 			{Key: "room:settings", Label: "房间设置", Sub: "权限、加入方式、别名、目录、升级等"},
 			{Key: "room:join", Label: "加入房间", Sub: "输入框里填房间 ID 或别名"},
 			{Key: "room:knock", Label: "申请加入房间", Sub: "输入框里填房间 ID 或别名（knock）"},
-			{Key: "room:public", Label: "浏览公开房间", Sub: "输入框可填关键词，或 server=example.org 关键词"},
+			{Key: "room:public", Label: "浏览公开房间目录", Sub: "输入框可填关键词，或 server=example.org 关键词"},
+			{Key: "room:directory", Label: "公开目录筛选", Sub: "服务器 / 关键词 / 房间类型 / 每页条数独立设置"},
 			{Key: "room:sendpath", Label: "粘贴文件路径发送", Sub: "输入框填本地路径或 file:// URL，留空则读剪贴板"},
 			{Key: "room:invite", Label: "邀请成员", Sub: "输入框里填 @user:server"},
 			{Key: "room:members", Label: "查看成员", Sub: "点击成员可查看资料、移出或封禁"},
@@ -89,7 +90,9 @@ func (c *Controller) openContextMenu(m matrix.Message, x, y float32) {
 	if m.Attachment != nil {
 		rows = append(rows, overlayRow{Key: "msg:open", Label: "打开 / 保存附件"})
 		if playableAttachment(m.Attachment) {
-			rows = append(rows, overlayRow{Key: "msg:play", Label: "用系统播放器播放", Sub: "下载后交给系统音视频播放器"})
+			rows = append(rows,
+				overlayRow{Key: "msg:embedplay", Label: "在应用内播放", Sub: "播放/暂停/停止、进度与波形"},
+				overlayRow{Key: "msg:play", Label: "用系统播放器播放", Sub: "下载后交给系统音视频播放器"})
 		}
 		if m.Pending && c.uploadActive() {
 			rows = append(rows, overlayRow{Key: "msg:cancelupload", Label: "取消上传", Sub: "停止当前附件的上传"})
@@ -298,7 +301,10 @@ func (c *Controller) roomAction(action, value string) {
 		c.closeOverlay()
 	case "public":
 		server, search := parseDirectoryInput(trimmed)
-		c.showPublicRooms(search, "", server)
+		c.dirFilter = directoryFilter{server: server, search: search, limit: 20, field: dirFieldSearch}
+		c.showPublicRoomsFiltered("")
+	case "directory":
+		c.showDirectoryFilter()
 	case "invite":
 		if trimmed == "" {
 			c.showToast("先填写用户 ID")
@@ -329,9 +335,13 @@ func (c *Controller) messageAction(action string) {
 	c.closeOverlay()
 	switch action {
 	case "cancelupload":
-		c.cancelUpload()
+		if m.TxnID == "" || !c.cancelUploadTxn(m.TxnID) {
+			c.cancelUpload()
+		}
 	case "play":
 		c.playAttachment(m)
+	case "embedplay":
+		c.openPlayer(m)
 	case "thread":
 		c.openThread(m)
 	case "reply":

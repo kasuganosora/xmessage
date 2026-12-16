@@ -2,6 +2,7 @@ package panel
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -20,6 +21,7 @@ type Settings struct {
 	E2EE                bool    `json:"e2ee"`
 	MediaAutoDownload   bool    `json:"media_auto_download"`
 	EncryptLocalHistory bool    `json:"encrypt_local_history"`
+	EncryptSettings     bool    `json:"encrypt_settings"`
 	SearchIndex         bool    `json:"search_index"`
 	Backend             string  `json:"backend"`
 }
@@ -30,7 +32,7 @@ func DefaultSettings() Settings {
 		Notifications: true, NotifyPreview: true,
 		SendTyping: true, AutoMarkRead: true,
 		E2EE: true, MediaAutoDownload: true,
-		EncryptLocalHistory: false, SearchIndex: true,
+		EncryptLocalHistory: false, EncryptSettings: false, SearchIndex: true,
 		Backend: "auto",
 	}
 }
@@ -67,12 +69,28 @@ func loadSettingsFrom(path string) Settings {
 	s := DefaultSettings()
 	data, err := os.ReadFile(path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			setSettingsLoadError(fmt.Errorf("读取设置失败：%w", err))
+		} else {
+			setSettingsLoadError(nil)
+		}
 		return s
 	}
-	if err := json.Unmarshal(data, &s); err != nil {
+	plain, encrypted, err := decodeSettingsFile(path, data)
+	if err != nil {
+		// A decryption failure must not silently look like a fresh install.
+		setSettingsLoadError(err)
 		return DefaultSettings()
 	}
-	return s.normalize()
+	setSettingsLoadError(nil)
+	if err := json.Unmarshal(plain, &s); err != nil {
+		return DefaultSettings()
+	}
+	s = s.normalize()
+	// The flag lives inside the encrypted payload; the on-disk shape alone
+	// decides whether the next save should keep encrypting.
+	s.EncryptSettings = encrypted
+	return s
 }
 
 func SaveSettings(s Settings) error { return saveSettingsTo(SettingsPath(), s) }
@@ -86,8 +104,20 @@ func saveSettingsTo(path string, s Settings) error {
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
+	if s.EncryptSettings {
+		key, err := loadOrCreateSettingsKey(settingsKeyPathFor(path))
+		if err != nil {
+			return err
+		}
+		data, err = encodeSettingsEnvelope(key, data)
+		if err != nil {
+			return err
+		}
+		data = append(data, '\n')
+	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

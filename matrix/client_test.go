@@ -171,10 +171,10 @@ func TestApplySyncBuildsRoomsMessagesAndUnread(t *testing.T) {
 	}
 }
 
-func TestSyncEchoRemovesOptimisticRow(t *testing.T) {
+func TestSyncEchoResolvesOptimisticRow(t *testing.T) {
 	s := NewStore()
 	s.SetIdentity("@me:example.org", "https://example.org")
-	s.AddLocal("!r:example.org", "hello", "txn-1")
+	s.AddLocalFormatted("!r:example.org", "hello", "<strong>hello</strong>", "txn-1")
 	if got := len(s.Snapshot().Messages["!r:example.org"]); got != 1 {
 		t.Fatalf("local echo missing: %d", got)
 	}
@@ -182,15 +182,26 @@ func TestSyncEchoRemovesOptimisticRow(t *testing.T) {
 	j.Timeline.Events = []Event{{
 		Type: "m.room.message", EventID: "$server", Sender: "@me:example.org",
 		OriginServerTS: time.Now().UnixMilli(),
-		Content:        map[string]any{"msgtype": "m.text", "body": "hello"},
+		Content: map[string]any{"msgtype": "m.text", "body": "hello",
+			"format": FormatHTML, "formatted_body": "<strong>hello</strong>"},
 	}}
 	j.Timeline.Events[0].Unsigned.TransactionID = "txn-1"
 	resp := &SyncResponse{NextBatch: "s2"}
 	resp.Rooms.Join = map[string]JoinedRoom{"!r:example.org": j}
 	s.ApplySync(resp)
 	msgs := s.Snapshot().Messages["!r:example.org"]
-	if len(msgs) != 0 {
-		t.Errorf("echo not deduplicated: %+v", msgs)
+	if len(msgs) != 1 || msgs[0].ID != "$server" || msgs[0].Pending || msgs[0].Formatted != "<strong>hello</strong>" {
+		t.Fatalf("echo did not resolve the optimistic row: %+v", msgs)
+	}
+	// The /send response resolving the same txn must not duplicate the row.
+	s.ResolveLocal("!r:example.org", "txn-1", "$server")
+	if got := len(s.Snapshot().Messages["!r:example.org"]); got != 1 {
+		t.Errorf("late resolve duplicated the row: %d", got)
+	}
+	// A second echo of the same event ID is still deduplicated.
+	s.ApplySync(resp)
+	if got := len(s.Snapshot().Messages["!r:example.org"]); got != 1 {
+		t.Errorf("replayed echo duplicated the row: %d", got)
 	}
 }
 

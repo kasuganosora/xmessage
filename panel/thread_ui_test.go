@@ -1,6 +1,12 @@
 package panel
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kasuganosora/ui/render"
@@ -184,5 +190,145 @@ func TestThreadSendRejectsLocalRoot(t *testing.T) {
 	c.openThread(matrix.Message{ID: "local:1"})
 	if c.ovKind == ovThread {
 		t.Fatal("local echo must not open a thread")
+	}
+}
+
+func TestThreadSubscriptionButtonGeometry(t *testing.T) {
+	c := testController()
+	c.ovKind = ovThread
+	b := c.overlayBounds(c.width, c.height)
+	sub := c.threadSubscribeRect(b)
+	if !inside(sub, b) {
+		t.Fatalf("subscription button outside sheet: %+v", sub)
+	}
+	send := c.threadSendRect(b)
+	if sub.X+sub.Width >= send.X {
+		t.Fatal("subscription button overlaps the send button")
+	}
+	if got := c.threadSubscriptionLabel(); got != "读取通知偏好…" {
+		t.Fatalf("unexpected loading label %q", got)
+	}
+	c.threadSubKnown = true
+	if got := c.threadSubscriptionLabel(); got != "○ 订阅话题通知" {
+		t.Fatalf("unsubscribed label = %q", got)
+	}
+	c.threadSubscribed = true
+	if got := c.threadSubscriptionLabel(); got != "✓ 已订阅通知" {
+		t.Fatalf("subscribed label = %q", got)
+	}
+	c.threadAuto = true
+	if got := c.threadSubscriptionLabel(); got != "✓ 自动订阅中" {
+		t.Fatalf("automatic label = %q", got)
+	}
+}
+
+func TestThreadSubscriptionButtonClickRouted(t *testing.T) {
+	c := formController(t)
+	threadFixture(c)
+	c.ovKind = ovThread
+	b := c.overlayBounds(c.width, c.height)
+	sub := c.threadSubscribeRect(b)
+	if !c.clickThread(sub.X+2, sub.Y+2, b) {
+		t.Fatal("subscription button click was swallowed")
+	}
+	if c.ovKind != ovThread {
+		t.Fatal("subscription click must not close the sheet")
+	}
+	if !strings.Contains(c.toastText(), "演示模式") {
+		t.Fatalf("demo toggle should toast, got %q", c.toastText())
+	}
+}
+
+func TestThreadUnreadBadgeReachesChip(t *testing.T) {
+	c := testController()
+	store := matrix.NewStore()
+	store.SetIdentity("@me:example.org", "https://example.org")
+	var resp matrix.SyncResponse
+	raw := `{"next_batch":"s1","rooms":{"join":{"!r:example.org":{` +
+		`"timeline":{"events":[{"type":"m.room.message","event_id":"$root",` +
+		`"sender":"@b:example.org","origin_server_ts":1000,` +
+		`"content":{"msgtype":"m.text","body":"root"}}]},` +
+		`"unread_thread_notifications":{"$root":{"notification_count":2,"highlight_count":1}}}}}}`
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		t.Fatal(err)
+	}
+	store.ApplySync(&resp)
+	c.store = store
+	if got := store.ThreadUnreadCount("!r:example.org", "$root"); got != 3 {
+		t.Fatalf("badge = %d", got)
+	}
+	snap := store.Snapshot()
+	c.messages = snap.Messages
+	c.selected = "!r:example.org"
+	blocks, _ := c.conversationBlocks(&painter{cfg: c.cfg}, c.frame.chatW)
+	found := false
+	for i := range blocks {
+		if blocks[i].msg != nil && blocks[i].msg.ID == "$root" {
+			found = blocks[i].threadUnread == 3
+		}
+	}
+	if !found {
+		t.Fatal("root bubble has no unread badge")
+	}
+	// A root with no locally retained replies still gets a clickable chip
+	// when the server reports unread notifications.
+	viewTop, viewH := c.conversationViewport()
+	_, total := c.conversationBlocks(&painter{cfg: c.cfg}, c.frame.chatW)
+	cy := viewTop + viewH - total
+	for i := range blocks {
+		if blocks[i].msg != nil && blocks[i].msg.ID == "$root" {
+			if root, ok := c.hitThreadChip(c.frame.leftW+36, cy+blocks[i].bubbleH-32); !ok || root != "$root" {
+				t.Fatalf("unread chip hit = %q / %v", root, ok)
+			}
+			break
+		}
+		cy += blocks[i].h
+	}
+	store.ClearThreadUnread("!r:example.org", "$root")
+	if got := store.ThreadUnreadCount("!r:example.org", "$root"); got != 0 {
+		t.Fatalf("badge not cleared: %d", got)
+	}
+}
+
+func TestThreadReadReceiptUsesNewestThreadEvent(t *testing.T) {
+	var mu sync.Mutex
+	var gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(req.Body).Decode(&b)
+		mu.Lock()
+		gotPath, gotBody = req.URL.Path, b
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	client, err := matrix.NewClient(srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := formController(t)
+	threadFixture(c)
+	c.demo = false
+	c.ctx = context.Background()
+	c.session = matrix.NewSession(client, c.store)
+	c.markThreadRead(c.threadRoom, c.threadRoot)
+	mu.Lock()
+	path, body := gotPath, gotBody
+	mu.Unlock()
+	if !strings.HasSuffix(path, "/receipt/m.read/$r2") {
+		t.Fatalf("receipt used %q, want newest thread event", path)
+	}
+	if body["thread_id"] != "$root" {
+		t.Fatalf("receipt body = %+v", body)
+	}
+	// With no replies, the root itself is the only valid receipt target.
+	c.setThreadMessages([]matrix.Message{c.messages[c.selected][0]})
+	c.markThreadRead(c.threadRoom, c.threadRoot)
+	mu.Lock()
+	path = gotPath
+	mu.Unlock()
+	if !strings.HasSuffix(path, "/receipt/m.read/$root") {
+		t.Fatalf("empty thread receipt used %q", path)
 	}
 }

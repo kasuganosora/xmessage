@@ -5,8 +5,6 @@ import (
 
 	uimath "github.com/kasuganosora/ui/math"
 	"github.com/kasuganosora/ui/render"
-
-	"matrix-client/matrix"
 )
 
 // A single overlay surface hosts every modal interaction (context menu,
@@ -30,6 +28,10 @@ const (
 	ovLogin
 	ovVerify
 	ovThread
+	// ovDirectory is the dedicated public-room filter sheet; ovSpaceGraph is
+	// the drag-and-drop space hierarchy editor. Both use custom surfaces.
+	ovDirectory
+	ovSpaceGraph
 )
 
 // overlayRowsPerPage keeps long result lists reachable: the sheet has a
@@ -78,6 +80,10 @@ func (c *Controller) overlayBounds(w, h float32) uimath.Rect {
 		return uimath.NewRect((w-480)/2, (h-520)/2, 480, 520)
 	case ovThread:
 		return uimath.NewRect((w-620)/2, (h-560)/2, 620, 560)
+	case ovDirectory:
+		return uimath.NewRect((w-560)/2, (h-420)/2, 560, 420)
+	case ovSpaceGraph:
+		return uimath.NewRect((w-720)/2, (h-560)/2, 720, 560)
 	default:
 		return uimath.NewRect((w-modalW)/2, (h-modalH)/2, modalW, modalH)
 	}
@@ -103,6 +109,10 @@ func (c *Controller) placeOverlay(w, h float32) {
 	// dismiss the sheet; the panel itself is drawn at overlayBounds().
 	c.set(c.overlay, 0, 0, w, h)
 	switch c.ovKind {
+	case ovDirectory:
+		c.placeDirectoryInput(b)
+		c.set(c.modalArea, 0, 0, 0, 0)
+		hideLogin()
 	case ovSearch, ovRooms, ovAccounts, ovCrypto, ovList, ovVerify:
 		c.set(c.modalInput, b.X+20, b.Y+52, b.Width-40, 34)
 		c.set(c.modalArea, 0, 0, 0, 0)
@@ -196,6 +206,12 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 	case ovThread:
 		c.drawThread(p, b)
 		return
+	case ovDirectory:
+		c.drawDirectoryFilter(p, b)
+		return
+	case ovSpaceGraph:
+		c.drawSpaceGraph(p, b)
+		return
 	case ovViewer:
 		c.drawViewer(p, b)
 		return
@@ -227,7 +243,7 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 	hint := ""
 	switch c.ovKind {
 	case ovSearch:
-		hint = "输入关键词搜索已缓存的消息；点击结果跳转到会话"
+		hint = "本地模式实时过滤；服务端模式点「搜索服务端历史」后点击结果跳转"
 	case ovRooms:
 		hint = "输入框用于房间名 / 房间 ID / 用户 ID / 关键词"
 	case ovSettings:
@@ -256,7 +272,8 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 }
 
 func (c *Controller) overlayPages() int {
-	if c.ovKind == ovMenu || c.ovKind == ovCompose || c.ovKind == ovViewer || c.ovKind == ovThread {
+	if c.ovKind == ovMenu || c.ovKind == ovCompose || c.ovKind == ovViewer ||
+		c.ovKind == ovThread || c.ovKind == ovDirectory || c.ovKind == ovSpaceGraph {
 		return 1
 	}
 	return (len(c.ovRows) + overlayRowsPerPage - 1) / overlayRowsPerPage
@@ -369,6 +386,12 @@ func (c *Controller) clickOverlay(x, y float32) {
 	if c.ovKind == ovThread && c.clickThread(x, y, b) {
 		return
 	}
+	if c.ovKind == ovDirectory && c.clickDirectoryFilter(x, y, b) {
+		return
+	}
+	if c.ovKind == ovSpaceGraph && c.clickSpaceGraph(x, y, b) {
+		return
+	}
 	if c.overlayPages() > 1 {
 		for i := 0; i < 2; i++ {
 			if inRect(x, y, c.overlayButtonRect(b, i)) {
@@ -391,20 +414,4 @@ func (c *Controller) clickOverlay(x, y float32) {
 
 func inRect(x, y float32, r uimath.Rect) bool {
 	return x >= r.X && x <= r.X+r.Width && y >= r.Y && y <= r.Y+r.Height
-}
-
-func (c *Controller) searchRows(query string) []overlayRow {
-	if c.session == nil {
-		return []overlayRow{{Key: "hint", Label: "演示模式没有可搜索的历史"}}
-	}
-	hits := c.session.SearchMessages(query)
-	rows := make([]overlayRow, 0, len(hits))
-	for _, m := range hits {
-		label := m.SenderName + "：" + strings.ReplaceAll(m.Body, "\n", " ")
-		rows = append(rows, overlayRow{
-			Key: "goto:" + m.RoomID + "|" + m.ID, Label: label,
-			Sub: matrix.DayKey(m.TS) + " · " + clockTime(m.TS),
-		})
-	}
-	return rows
 }

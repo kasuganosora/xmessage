@@ -162,6 +162,8 @@ func (c *Controller) governanceAction(rest string) {
 		c.showAllowedSpaces()
 	case "spaces":
 		c.showSpaceBatch()
+	case "spacegraph":
+		c.showSpaceGraph()
 	case "history":
 		c.showChoice("历史消息可见范围", "gov:sethistory|", []choice{
 			{"world_readable", "任何人"}, {"shared", "加入后可见全部"},

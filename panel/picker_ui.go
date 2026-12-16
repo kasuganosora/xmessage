@@ -69,26 +69,28 @@ func (c *Controller) pickFile(virtual string) {
 	c.sendAttachment(path)
 }
 
-func (c *Controller) sendAttachment(path string) {
+func (c *Controller) sendAttachment(path string) bool {
 	if c.session == nil {
 		c.showToast("演示模式不能发送文件")
-		return
+		return false
 	}
 	room := c.selected
 	if room == "" {
 		c.showToast("先选择一段会话")
-		return
+		return false
 	}
 	c.chatOff = 0
 	c.showToast("正在发送附件…")
-	ctx, cancel := c.beginUpload(path)
+	ctx, id, done := c.beginUpload(path)
 	go func() {
-		defer c.finishUpload(cancel)
-		err := c.session.SendAttachmentWithProgress(ctx, room, path, c.updateUpload)
+		defer c.finishUpload(done)
+		err := c.session.SendAttachmentWithTxn(ctx, room, path,
+			c.uploadProgress(id), func(txn string) { c.bindUploadTxn(id, txn) })
+		msg := "附件已发送"
 		if err != nil {
-			c.showToast("发送失败：" + err.Error())
-		} else {
-			c.showToast("附件已发送")
+			msg = "发送失败：" + err.Error()
 		}
+		c.postUI(func() { c.showToast(msg) })
 	}()
+	return true
 }

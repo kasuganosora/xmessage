@@ -1,35 +1,87 @@
 package panel
 
 import (
+	"sort"
+	"strings"
+
 	uimath "github.com/kasuganosora/ui/math"
+	"github.com/kasuganosora/ui/render"
 
 	"matrix-client/matrix"
 )
 
 const (
-	msgFontSize  = 13.5
-	bubbleRadius = 12
-	maxBubbleW   = 440
-	dateChipH    = 26
-	mediaCardH   = 56
-	mediaCardW   = 230
-	thumbSize    = 48
+	msgFontSize     = 13.5
+	bubbleRadius    = 12
+	maxBubbleW      = 440
+	dateChipH       = 26
+	mediaCardH      = 56
+	mediaCardW      = 230
+	thumbSize       = 48
+	inlineImageW    = 148
+	inlineImageH    = 88
+	maxInlineImages = 3
 )
 
 type convBlock struct {
-	msg        *matrix.Message
-	date       string
-	h          float32
-	system     bool
-	showAuthor bool
-	lines      []string
-	runs       [][]styledRun
-	bubbleW    float32
-	bubbleH    float32
-	media      bool
-	quote      []string
-	reactions  []string
-	threadN    int
+	msg          *matrix.Message
+	date         string
+	h            float32
+	system       bool
+	showAuthor   bool
+	lines        []string
+	runs         [][]styledRun
+	bubbleW      float32
+	bubbleH      float32
+	media        bool
+	quote        []string
+	reactions    []string
+	inline       []matrix.Attachment // mxc:// images from formatted_body
+	threadN      int
+	threadUnread int
+}
+
+// inlineImageDocs collects the mxc:// images referenced by an <img> in a
+// formatted_body, in document order, so the bubble can show real thumbnails
+// instead of only the [图片: …] placeholder.
+func inlineImageDocs(doc richDoc) []matrix.Attachment {
+	positions := make([]int, 0, len(doc.URLs))
+	for pos := range doc.URLs {
+		positions = append(positions, pos)
+	}
+	sort.Ints(positions)
+	seen := map[string]bool{}
+	out := make([]matrix.Attachment, 0, maxInlineImages)
+	for _, pos := range positions {
+		uri := doc.URLs[pos]
+		if !strings.HasPrefix(uri, "mxc://") || seen[uri] {
+			continue
+		}
+		seen[uri] = true
+		out = append(out, matrix.Attachment{Kind: "m.image", URI: uri})
+		if len(out) == maxInlineImages {
+			break
+		}
+	}
+	return out
+}
+
+// inlineImageRects is the single geometry source for drawing and hit-testing.
+func inlineImageRects(p *painter, b *convBlock, bx, by float32) []uimath.Rect {
+	quoteH := float32(0)
+	if len(b.quote) > 0 {
+		quoteH = float32(len(b.quote))*p.lineHeight(10) + 8
+	}
+	y := by + 7 + quoteH + float32(len(b.lines))*p.lineHeight(msgFontSize)
+	if b.media {
+		y += mediaCardH + 6
+	}
+	out := make([]uimath.Rect, 0, len(b.inline))
+	for range b.inline {
+		out = append(out, uimath.NewRect(bx+11, y, inlineImageW, inlineImageH))
+		y += inlineImageH + 6
+	}
+	return out
 }
 
 // conversationBlocks is the single source of truth for message geometry:
@@ -64,7 +116,9 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(11) + 10
 			b.h = b.bubbleH + 8
 		default:
-			b.lines, b.runs = wrapStyled(p, richDocFor(*m), msgFontSize, textW)
+			doc := richDocFor(*m)
+			b.lines, b.runs = wrapStyled(p, doc, msgFontSize, textW)
+			b.inline = inlineImageDocs(doc)
 			if m.ReplyTo != "" {
 				for i := range msgs {
 					if msgs[i].ID == m.ReplyTo {
@@ -76,6 +130,7 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			}
 			b.reactions = m.ReactionKeys()
 			b.threadN = m.ThreadCount
+			b.threadUnread = m.ThreadUnread
 			widest := float32(0)
 			for _, line := range b.lines {
 				if w := p.measure(line, msgFontSize); w > widest {
@@ -123,6 +178,12 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			}
 			if b.media {
 				b.bubbleH += mediaCardH + 6
+			}
+			if len(b.inline) > 0 {
+				if b.bubbleW < inlineImageW+22 {
+					b.bubbleW = inlineImageW + 22
+				}
+				b.bubbleH += float32(len(b.inline)) * (inlineImageH + 6)
 			}
 			if len(b.reactions) > 0 {
 				b.h += 22
@@ -187,6 +248,7 @@ func (c *Controller) drawChat(p *painter, b uimath.Rect) {
 	}
 	p.unclip()
 	c.drawUploadProgress(p, b)
+	c.drawPlayerBar(p, b)
 	if toast := c.toastText(); toast != "" {
 		w := p.measure(toast, 12) + 28
 		if w > b.Width-40 {
@@ -319,8 +381,12 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		}
 		for _, seg := range runs {
 			w := p.measure(seg.Text, msgFontSize)
-			if seg.Style == styleCode {
-				p.rect(uimath.NewRect(lx-2, ly-1, w+4, lh), light.line, 4, zFill)
+			if seg.Style == styleCode || seg.Style == styleCodeBlock {
+				bg := light.line
+				if seg.Style == styleCodeBlock {
+					bg = uimath.ColorHex("#D9E6F2")
+				}
+				p.rect(uimath.NewRect(lx-2, ly-1, w+4, lh), bg, 4, zFill)
 			}
 			p.text(seg.Text, lx, ly, msgFontSize, w, styleColor(seg.Style, m.Mine), zText)
 			lx += w
@@ -329,6 +395,20 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	metaTop := by + b.bubbleH - 18
 	if b.media {
 		c.drawMediaCard(p, m.Attachment, bx+11, by+7+quoteH+float32(len(b.lines))*lh, b.bubbleW-22, metaTop)
+	}
+	for i, r := range inlineImageRects(p, b, bx, by) {
+		p.rect(r, uimath.ColorHex("#E9F1F8"), 8, zFill)
+		a := b.inline[i]
+		if tex := c.thumbnailTexture(p, &a); tex != render.InvalidTexture {
+			p.buf.DrawImage(render.ImageCmd{
+				Texture: tex,
+				DstRect: uimath.NewRect(r.X+2, r.Y+2, r.Width-4, r.Height-4),
+				SrcRect: uimath.NewRect(0, 0, 1, 1),
+				Corners: uimath.CornersAll(7),
+			}, zText, 1)
+		} else {
+			p.text("[图片]", r.X+12, r.Y+inlineImageH/2-8, 11, 0, light.secondary, zText)
+		}
 	}
 	if len(b.reactions) > 0 {
 		rx := bx + 8
@@ -341,10 +421,14 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 			rx += w + 4
 		}
 	}
-	if b.threadN > 0 {
+	if b.threadN > 0 || b.threadUnread > 0 {
 		chip := uimath.NewRect(bx+8, by+b.bubbleH-40, b.bubbleW-16, 18)
 		p.rect(chip, light.line, 6, zFill)
-		p.text("↳ "+itoa(b.threadN)+" 条回复 · 点击查看话题", chip.X+8, chip.Y+3,
+		label := "↳ " + itoa(b.threadN) + " 条回复"
+		if b.threadUnread > 0 {
+			label += " · " + itoa(b.threadUnread) + " 条未读"
+		}
+		p.text(label+" · 点击查看话题", chip.X+8, chip.Y+3,
 			10, chip.Width-16, light.accent, zText)
 	}
 	if len(m.ReadBy) > 0 {
@@ -375,6 +459,9 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 // header's info button is drawn at (leftW+chatW-52, (headerH-30)/2), 36x30;
 // keep this hit region in sync with drawChatHeader.
 func (c *Controller) clickChat(x, y float32) {
+	if c.hitPlayer(x, y, c.chatRect()) {
+		return
+	}
 	f := c.frame
 	by := (f.headerH - 30) / 2
 	bx := f.leftW + f.chatW - 36 - 16
@@ -383,8 +470,18 @@ func (c *Controller) clickChat(x, y float32) {
 		c.tree.MarkDirty(c.tree.Root())
 		return
 	}
+	if uri := c.hitInlineImage(x, y); uri != "" {
+		c.openViewer(matrix.Message{Attachment: &matrix.Attachment{Kind: "m.image", URI: uri}})
+		return
+	}
 	if link := c.hitLink(x, y); link != "" {
-		openURL(link)
+		if strings.HasPrefix(link, "mxc://") {
+			c.openViewer(matrix.Message{Attachment: &matrix.Attachment{
+				Kind: "m.image", URI: link,
+			}})
+		} else {
+			openURL(link)
+		}
 		return
 	}
 	if root, ok := c.hitThreadChip(x, y); ok {
@@ -398,6 +495,41 @@ func (c *Controller) clickChat(x, y float32) {
 			c.downloadAttachment(*m)
 		}
 	}
+}
+
+// hitInlineImage returns the mxc URI of an inline thumbnail under (x, y).
+func (c *Controller) hitInlineImage(x, y float32) string {
+	viewTop, viewH := c.conversationViewport()
+	if y < viewTop || y > viewTop+viewH {
+		return ""
+	}
+	p := &painter{cfg: c.cfg}
+	blocks, total := c.conversationBlocks(p, c.frame.chatW)
+	cy := viewTop + viewH - total + c.chatOff
+	for i := range blocks {
+		blk := &blocks[i]
+		if cy+blk.h < viewTop || cy > viewTop+viewH {
+			cy += blk.h
+			continue
+		}
+		if blk.msg != nil && len(blk.inline) > 0 {
+			by := cy
+			if blk.showAuthor {
+				by += 16
+			}
+			bx := c.frame.leftW + 16
+			if blk.msg.Mine {
+				bx = c.frame.leftW + c.frame.chatW - 16 - blk.bubbleW
+			}
+			for j, r := range inlineImageRects(p, blk, bx, by) {
+				if x >= r.X && x <= r.X+r.Width && y >= r.Y && y <= r.Y+r.Height {
+					return blk.inline[j].URI
+				}
+			}
+		}
+		cy += blk.h
+	}
+	return ""
 }
 
 // bubbleCount is a small observability hook used by layout tests.

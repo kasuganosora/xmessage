@@ -80,10 +80,11 @@ func TestOverlayRowsAndSearch(t *testing.T) {
 		t.Fatalf("crypto tools: %d", len(rows))
 	}
 	c.ovInput = "搜索"
-	if rows := c.searchRows("搜索"); len(rows) != 1 || !strings.Contains(rows[0].Key, "$1") {
+	if rows := c.localSearchRows("搜索"); len(rows) != 2 ||
+		rows[0].Key != "search:mode" || !strings.Contains(rows[1].Key, "$1") {
 		t.Fatalf("search rows: %+v", rows)
 	}
-	if rows := c.searchRows("肯定没有这个词"); len(rows) != 0 {
+	if rows := c.localSearchRows("肯定没有这个词"); len(rows) != 1 || rows[0].Key != "search:mode" {
 		t.Fatalf("unexpected hits: %+v", rows)
 	}
 }

@@ -30,9 +30,17 @@ func (c *Controller) extraAction(key string) {
 		c.pushRuleAction(strings.TrimPrefix(key, "push:"))
 	case key == "tool:settings":
 		c.openOverlay(ovSettings, "设置")
+	case key == "dir:filter":
+		c.showDirectoryFilter()
+	case strings.HasPrefix(key, "search:"):
+		c.searchAction(strings.TrimPrefix(key, "search:"))
 	case strings.HasPrefix(key, "page:public|"):
 		server, since := parseDirectoryPage(strings.TrimPrefix(key, "page:public|"))
-		c.showPublicRooms("", since, server)
+		if c.dirFilter.limit == 0 {
+			c.dirFilter = defaultDirectoryFilter()
+		}
+		c.dirFilter.server = server
+		c.showPublicRoomsFiltered(since)
 	case strings.HasPrefix(key, "user:"):
 		c.openUserProfile(strings.TrimPrefix(key, "user:"))
 	case strings.HasPrefix(key, "dm:"):
@@ -444,36 +452,6 @@ func parseDirectoryPage(key string) (server, since string) {
 		return key[:i], key[i+1:]
 	}
 	return "", key
-}
-
-func (c *Controller) showPublicRooms(search, since, server string) {
-	go func() {
-		page, err := c.session.PublicRoomsPaged(c.ctx, server, search, since, 20)
-		if err != nil {
-			c.showToast("读取目录失败：" + err.Error())
-			return
-		}
-		rows := make([]overlayRow, 0, len(page.Chunk)+1)
-		for _, r := range page.Chunk {
-			label := r.Name
-			if label == "" {
-				label = r.ID
-			}
-			rows = append(rows, overlayRow{
-				Key: "join:" + r.ID, Label: label,
-				Sub: itoa(r.Members) + " 位成员 · " + r.ID,
-			})
-		}
-		if page.Next != "" {
-			rows = append(rows, overlayRow{
-				Key:   "page:public|" + server + "|" + page.Next,
-				Label: "下一页 ›", Sub: "继续浏览公开房间目录"})
-		}
-		if len(rows) == 0 {
-			rows = []overlayRow{{Key: "hint", Label: "没有匹配的公开房间"}}
-		}
-		c.openList("公开房间目录", rows)
-	}()
 }
 
 // jumpToMessage loads the context of a search or pin hit and remembers the

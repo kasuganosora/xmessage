@@ -25,6 +25,14 @@ func (s *Session) AddPushRuleKeyword(ctx context.Context, pattern string) error 
 	return s.Client.AddPushRuleKeyword(ctx, pattern)
 }
 
+// SavePushRule upserts a full condition/actions draft from the settings UI.
+func (s *Session) SavePushRule(ctx context.Context, d PushRuleDraft) error {
+	if err := s.requireClient(); err != nil {
+		return err
+	}
+	return s.Client.PutPushRule(ctx, d)
+}
+
 func (s *Session) DeletePushRule(ctx context.Context, scope, ruleID string) error {
 	if err := s.requireClient(); err != nil {
 		return err

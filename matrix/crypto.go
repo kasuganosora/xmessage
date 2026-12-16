@@ -265,6 +265,13 @@ func (cr *Crypto) Decrypt(roomID string, ev Event) (Event, bool) {
 // EncryptText builds the m.room.encrypted content for a plain text message,
 // sharing a Megolm session with the room's devices first.
 func (cr *Crypto) EncryptText(ctx context.Context, roomID, body string) (any, error) {
+	return cr.EncryptTextFormatted(ctx, roomID, body, "")
+}
+
+// EncryptTextFormatted encrypts a message that may carry a formatted_body.
+// The plaintext of m.room.encrypted is an ordinary m.room.message event, so
+// E2EE and plaintext sends use exactly the same HTML subset.
+func (cr *Crypto) EncryptTextFormatted(ctx context.Context, roomID, body, formatted string) (any, error) {
 	rid := id.RoomID(roomID)
 	users := cr.roomUsers(rid)
 	// A room where /sync has not delivered membership state yet still needs
@@ -275,8 +282,12 @@ func (cr *Crypto) EncryptText(ctx context.Context, roomID, body string) (any, er
 	if err := cr.machine.ShareGroupSession(ctx, rid, users); err != nil {
 		return nil, fmt.Errorf("建立加密会话失败: %w", err)
 	}
-	content, err := cr.machine.EncryptMegolmEvent(ctx, rid, event.EventMessage,
-		&event.MessageEventContent{MsgType: event.MsgText, Body: body})
+	msg := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
+	if formatted != "" {
+		msg.Format = event.FormatHTML
+		msg.FormattedBody = formatted
+	}
+	content, err := cr.machine.EncryptMegolmEvent(ctx, rid, event.EventMessage, msg)
 	if err != nil {
 		return nil, fmt.Errorf("加密消息失败: %w", err)
 	}

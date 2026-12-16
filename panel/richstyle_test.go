@@ -135,3 +135,51 @@ func TestPlainDocLinksAreClickable(t *testing.T) {
 		t.Fatalf("fallback runs = %+v", got)
 	}
 }
+
+func TestFormattedBlocksAndInlineImage(t *testing.T) {
+	htmlBody := `<ul><li>一</li><li>二</li></ul>` +
+		`<table><tr><td>a</td><td>b</td></tr></table>` +
+		`<pre><code>code</code></pre>` +
+		`<img src="mxc://example.org/x" alt="pic"/>`
+	m := matrix.Message{Body: "fallback", Format: "org.matrix.custom.html", Formatted: htmlBody}
+	doc := richDocFor(m)
+	for _, want := range []string{"- 一", "- 二", "| a | b |", "code", "[图片: pic]"} {
+		if !strings.Contains(doc.Text, want) {
+			t.Errorf("flattened text missing %q: %q", want, doc.Text)
+		}
+	}
+	seen := map[richStyle]bool{}
+	for _, st := range doc.Styles {
+		seen[st] = true
+	}
+	for _, st := range []richStyle{styleListItem, styleTableSep, styleCodeBlock} {
+		if !seen[st] {
+			t.Errorf("style %d never rendered", st)
+		}
+	}
+	idx := len([]rune(doc.Text[:strings.Index(doc.Text, "[图片")]))
+	if doc.URLs[idx] != "mxc://example.org/x" {
+		t.Errorf("inline image URL = %q", doc.URLs[idx])
+	}
+}
+
+func TestComposerMarkdownMatchesFlattenedHTML(t *testing.T) {
+	for _, src := range []string{
+		"**粗** 和 *斜* 和 `代码`",
+		"- 一\n- 二",
+		"> 引用\n> 第二行",
+		"| a | b |\n| c | d |",
+		"```\ncode line\n```",
+	} {
+		body, formatted := matrix.MarkdownToMatrix(src)
+		if formatted == "" {
+			t.Errorf("no formatting produced for %q", src)
+			continue
+		}
+		doc := richDocFor(matrix.Message{Body: body,
+			Format: matrix.FormatHTML, Formatted: formatted})
+		if doc.Text != body {
+			t.Errorf("source %q: body=%q flattened=%q", src, body, doc.Text)
+		}
+	}
+}

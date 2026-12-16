@@ -9,9 +9,9 @@ import (
 	"matrix-client/matrix"
 )
 
-// Audio/video attachments are handed to the OS media player instead of
-// trying to decode them in a custom surface. The bytes are fetched through
-// the same (possibly encrypted) attachment path as a normal download.
+// Audio/video bytes are fetched through the same (possibly encrypted)
+// attachment path as a normal download. The system player is one consumer of
+// the resulting temp file; the in-app player in player_ui.go is the other.
 
 func playableAttachment(a *matrix.Attachment) bool {
 	return a != nil && (a.Kind == "m.video" || a.Kind == "m.audio") && a.URI != ""
@@ -30,6 +30,29 @@ func openFile(path string) {
 	_ = cmd.Start()
 }
 
+// preparePlaybackFile writes the decrypted attachment to a per-session temp
+// directory. It runs on a worker goroutine; callers must hop back to the UI
+// thread before touching the controller.
+func (c *Controller) preparePlaybackFile(m matrix.Message) (string, string, error) {
+	data, _, err := c.session.FetchAttachment(c.ctx, m, false)
+	if err != nil {
+		return "", "", err
+	}
+	name := filepath.Base(m.Attachment.Filename)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "media" + extensionFor(m.Attachment.MimeType)
+	}
+	dir, err := os.MkdirTemp("", "matrix-client-play-")
+	if err != nil {
+		return "", "", err
+	}
+	path := filepath.Join(dir, strings.ReplaceAll(name, string(filepath.Separator), "_"))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", "", err
+	}
+	return path, name, nil
+}
+
 func (c *Controller) playAttachment(m matrix.Message) {
 	if c.session == nil || !playableAttachment(m.Attachment) {
 		c.showToast("该消息没有可播放的音视频")
@@ -37,29 +60,15 @@ func (c *Controller) playAttachment(m matrix.Message) {
 	}
 	c.showToast("正在准备播放…")
 	go func() {
-		data, _, err := c.session.FetchAttachment(c.ctx, m, false)
+		path, name, err := c.preparePlaybackFile(m)
+		msg := "已交给系统播放器：" + name
 		if err != nil {
-			c.showToast("下载失败：" + err.Error())
-			return
-		}
-		name := filepath.Base(m.Attachment.Filename)
-		if name == "" || name == "." || name == string(filepath.Separator) {
-			name = "media" + extensionFor(m.Attachment.MimeType)
-		}
-		// A fresh temp directory keeps playback files out of Downloads and
-		// gives the OS player a stable path for the whole session.
-		dir, err := os.MkdirTemp("", "matrix-client-play-")
-		if err != nil {
-			c.showToast("创建临时目录失败：" + err.Error())
-			return
-		}
-		path := filepath.Join(dir, strings.ReplaceAll(name, string(filepath.Separator), "_"))
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			c.showToast("写入播放文件失败：" + err.Error())
+			msg = "下载失败：" + err.Error()
+			c.postUI(func() { c.showToast(msg) })
 			return
 		}
 		openFile(path)
-		c.showToast("已交给系统播放器：" + name)
+		c.postUI(func() { c.showToast(msg) })
 	}()
 }
 

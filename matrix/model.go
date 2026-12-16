@@ -182,11 +182,13 @@ func (r Room) EffectivePower(userID string) int {
 // points at the media repository; EncryptedFile is non-nil when the bytes at
 // that URI are ciphertext and must be decrypted with the event's file object.
 type Attachment struct {
-	URI           string
-	Kind          string // m.image / m.file / m.audio / m.video
-	Filename      string
-	MimeType      string
-	Size          int64
+	URI      string
+	Kind     string // m.image / m.file / m.audio / m.video
+	Filename string
+	MimeType string
+	Size     int64
+	// Duration is info.duration in milliseconds (Matrix audio/video events).
+	Duration      int
 	Width         int
 	Height        int
 	ThumbnailURI  string
@@ -233,6 +235,9 @@ type Message struct {
 	// message in every snapshot so the UI can show a "N 条回复" affordance.
 	ThreadRoot  string
 	ThreadCount int
+	// ThreadUnread is the server-side notification count for this thread root
+	// (MSC3773), derived from the Store's /sync badge map in every snapshot.
+	ThreadUnread int
 }
 
 // ReactionKeys returns annotation keys in a stable order for rendering.

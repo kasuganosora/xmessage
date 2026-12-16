@@ -173,7 +173,12 @@ func (s *Session) SendReply(ctx context.Context, roomID, body string, to Message
 	if to.ID == "" || strings.HasPrefix(to.ID, "local:") {
 		return "", s.Send(ctx, roomID, body)
 	}
-	return s.SendEventContent(ctx, roomID, event.EventMessage, ReplyContent(body, to))
+	plain, formatted := s.formatText(body)
+	content := ReplyContent(plain, to)
+	if formatted != "" {
+		AddFormatted(content, quoteFallbackHTML(content["body"].(string))+formatted)
+	}
+	return s.SendEventContent(ctx, roomID, event.EventMessage, content)
 }
 
 // EditMessage sends an m.replace relation for an existing event.
@@ -181,7 +186,15 @@ func (s *Session) EditMessage(ctx context.Context, roomID, eventID, body string)
 	if eventID == "" || strings.HasPrefix(eventID, "local:") {
 		return "", fmt.Errorf("该消息尚未同步到服务器，无法编辑")
 	}
-	return s.SendEventContent(ctx, roomID, event.EventMessage, EditContent(body, eventID))
+	plain, formatted := s.formatText(body)
+	content := EditContent(plain, eventID)
+	if formatted != "" {
+		AddFormatted(content, "* "+formatted)
+		if nc, ok := content["m.new_content"].(map[string]any); ok {
+			AddFormatted(nc, formatted)
+		}
+	}
+	return s.SendEventContent(ctx, roomID, event.EventMessage, content)
 }
 
 // SendReaction sends an m.annotation relation for an existing event.

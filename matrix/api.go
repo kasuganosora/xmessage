@@ -279,6 +279,8 @@ type PublicRoom struct {
 	Avatar    string `json:"avatar_url"`
 	WorldRead bool   `json:"world_readable"`
 	GuestJoin bool   `json:"guest_can_join"`
+	// RoomType is "m.space" for a space, empty for an ordinary room.
+	RoomType string `json:"room_type"`
 }
 
 // PublicRooms lists the server (or a remote server) directory.

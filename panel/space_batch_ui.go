@@ -44,6 +44,8 @@ func (c *Controller) showSpaceBatch() {
 			Sub: "输入框填多个房间 ID，用逗号或空格分隔"},
 		{Key: "gov:spaceaddparent", Label: "批量设置父空间",
 			Sub: "输入框填多个空间 ID，用逗号或空格分隔"},
+		{Key: "gov:spacegraph", Label: "拖拽式层级编辑",
+			Sub: "从已加入房间拖到子房间 / 父空间区域"},
 	}
 	for _, id := range r.SpaceChildren {
 		rows = append(rows, overlayRow{

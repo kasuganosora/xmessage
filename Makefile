@@ -24,8 +24,12 @@ race:
 	$(GO) test -tags $(TAGS) -race ./panel -run 'Test[^V]' -count=1
 	$(GO) test -tags $(TAGS) ./panel -run TestVisual -count=1
 
+# The AppKit drop bridge passes Objective-C object addresses (uintptr from
+# purego.SyscallN) back into unsafe.Pointer to read C strings; the unsafeptr
+# analyser flags that pattern even though the memory is not Go-managed. The
+# upstream GoUI Cocoa layer has the same warnings. Everything else stays on.
 vet:
-	$(GO) vet -tags $(TAGS) ./...
+	$(GO) vet -unsafeptr=false -tags $(TAGS) ./...
 
 fmt:
 	$(GO) fmt -tags $(TAGS) ./...

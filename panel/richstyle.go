@@ -24,6 +24,9 @@ const (
 	styleCode
 	styleQuote
 	styleLink
+	styleListItem
+	styleTableSep
+	styleCodeBlock
 )
 
 type richSpan struct {
@@ -67,8 +70,10 @@ func parseFormattedHTML(formatted string) []richSpan {
 	var tag strings.Builder
 	var text strings.Builder
 	bold, italic, code, quote := 0, 0, 0, 0
+	codeBlock := 0
 	link := ""
 	inTag := false
+	lineHasText := false
 
 	flush := func() {
 		if text.Len() == 0 {
@@ -76,6 +81,8 @@ func parseFormattedHTML(formatted string) []richSpan {
 		}
 		style := stylePlain
 		switch {
+		case codeBlock > 0:
+			style = styleCodeBlock
 		case code > 0:
 			style = styleCode
 		case bold > 0:
@@ -88,11 +95,18 @@ func parseFormattedHTML(formatted string) []richSpan {
 			style = styleLink
 		}
 		out = append(out, richSpan{Text: html.UnescapeString(text.String()), Style: style, URL: link})
+		lineHasText = true
 		text.Reset()
 	}
 	newline := func() {
 		flush()
 		out = append(out, richSpan{Text: "\n"})
+		lineHasText = false
+	}
+	newlineInQuote := func() {
+		newline()
+		out = append(out, richSpan{Text: "> ", Style: styleQuote})
+		lineHasText = true
 	}
 
 	for _, r := range formatted {
@@ -110,8 +124,44 @@ func parseFormattedHTML(formatted string) []richSpan {
 				continue
 			}
 			switch {
-			case strings.HasPrefix(base, "br"), base == "p", base == "div", base == "li":
-				if !closing || base == "li" || strings.HasPrefix(base, "br") {
+			case strings.HasPrefix(base, "br"), base == "p", base == "div":
+				if !closing || strings.HasPrefix(base, "br") {
+					if quote > 0 && strings.HasPrefix(base, "br") {
+						newlineInQuote()
+					} else {
+						newline()
+					}
+				}
+			case base == "li":
+				if !closing {
+					newline()
+					// Keep the bullet in the flattened text so it matches a
+					// plain fallback body and the bubble's wrap geometry.
+					out = append(out, richSpan{Text: "- ", Style: styleListItem})
+					lineHasText = true
+				}
+			case base == "table" || base == "tr":
+				if !closing {
+					newline()
+				} else if base == "tr" && lineHasText {
+					out = append(out, richSpan{Text: " |", Style: styleTableSep})
+				}
+			case base == "td" || base == "th":
+				if !closing {
+					sep := " | "
+					if !lineHasText {
+						sep = "| "
+					}
+					out = append(out, richSpan{Text: sep, Style: styleTableSep})
+					lineHasText = true
+				}
+			case base == "pre":
+				if closing {
+					if codeBlock > 0 {
+						codeBlock--
+					}
+				} else {
+					codeBlock++
 					newline()
 				}
 			case base == "blockquote":
@@ -119,11 +169,13 @@ func parseFormattedHTML(formatted string) []richSpan {
 					if quote > 0 {
 						quote--
 					}
+					lineHasText = false
 					newline()
 				} else {
 					quote++
 					newline()
 					out = append(out, richSpan{Text: "> ", Style: styleQuote})
+					lineHasText = true
 				}
 			case base == "img":
 				alt := tagAttribute(tag.String(), "alt")
@@ -131,7 +183,10 @@ func parseFormattedHTML(formatted string) []richSpan {
 				if alt != "" {
 					label = "[图片: " + alt + "]"
 				}
-				out = append(out, richSpan{Text: label, Style: styleItalic})
+				// Inline images become a clickable placeholder. mxc URIs never
+				// reach the OS opener: clickChat routes them to the viewer.
+				src := tagAttribute(tag.String(), "src")
+				out = append(out, richSpan{Text: label, Style: styleItalic, URL: src})
 			case base == "a" || base == "/a":
 				flush()
 				if closing {
@@ -198,6 +253,28 @@ func safeLink(u string) string {
 	return u
 }
 
+// decorateBlockLine derives list, quote and table styles from plain-text
+// prefixes. Composer Markdown emits those markers as text (rather than block
+// tags) so formatted_body and body flatten to the same string; this restores
+// the visual affordances without changing the text or its geometry.
+func decorateBlockLine(line []richCell) []richCell {
+	if len(line) >= 2 && line[0].s == stylePlain {
+		if (line[0].r == '-' || line[0].r == '>') && line[1].r == ' ' {
+			st := styleListItem
+			if line[0].r == '>' {
+				st = styleQuote
+			}
+			line[0].s, line[1].s = st, st
+		}
+	}
+	for i := 0; i+2 < len(line); i++ {
+		if line[i].r == ' ' && line[i+1].r == '|' && line[i+2].r == ' ' && line[i+1].s == stylePlain {
+			line[i].s, line[i+1].s, line[i+2].s = styleTableSep, styleTableSep, styleTableSep
+		}
+	}
+	return line
+}
+
 // normalizeRich mirrors richPlain's line cleanup while keeping the style of
 // every rune that survives it.
 type richCell struct {
@@ -238,7 +315,7 @@ func normalizeRich(spans []richSpan) richDoc {
 		} else {
 			blank = false
 		}
-		kept = append(kept, line)
+		kept = append(kept, decorateBlockLine(line))
 	}
 	doc := richDoc{URLs: map[int]string{}}
 	var b strings.Builder
@@ -357,20 +434,20 @@ func styleColor(s richStyle, mine bool) uimath.Color {
 	if mine {
 		// The outgoing bubble is blue: dark emphasis colours would vanish.
 		switch s {
-		case styleCode:
+		case styleCode, styleCodeBlock:
 			return uimath.ColorHex("#EAF4FF")
-		case styleItalic, styleQuote:
+		case styleItalic, styleQuote, styleListItem, styleTableSep:
 			return uimath.ColorHex("#D9ECFF")
 		default:
 			return light.bubbleOutText
 		}
 	}
 	switch s {
-	case styleCode, styleLink:
+	case styleCode, styleCodeBlock, styleLink:
 		return light.accent
 	case styleBold:
 		return light.text
-	case styleItalic, styleQuote:
+	case styleItalic, styleQuote, styleListItem, styleTableSep:
 		return light.secondary
 	default:
 		return light.text

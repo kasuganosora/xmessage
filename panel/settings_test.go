@@ -55,7 +55,7 @@ func TestSettingsRowsCoverEveryToggle(t *testing.T) {
 	rows := c.appSettingsRows()
 	want := []string{"theme", "scale", "notifications", "notify_preview", "send_typing",
 		"auto_mark_read", "media_auto_download", "search_index", "font_sdf", "e2ee",
-		"encrypt_local_history", "backend", "pushrules", "login", "reset"}
+		"encrypt_local_history", "encrypt_settings", "backend", "pushrules", "login", "reset"}
 	if len(rows) != len(want) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(want))
 	}

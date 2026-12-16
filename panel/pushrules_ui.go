@@ -19,7 +19,7 @@ func (c *Controller) showPushRules() {
 	go func() {
 		rules, err := c.session.PushRules(c.ctx)
 		if err != nil {
-			c.showToast("读取通知规则失败：" + err.Error())
+			c.postUI(func() { c.showToast("读取通知规则失败：" + err.Error()) })
 			return
 		}
 		c.pushMu.Lock()
@@ -27,6 +27,7 @@ func (c *Controller) showPushRules() {
 		c.pushMu.Unlock()
 		rows := []overlayRow{
 			{Key: "push:add", Label: "添加关键词高亮", Sub: "在上方输入框填写关键词后点击本行"},
+			{Key: "push:ed:new", Label: "打开完整规则编辑器", Sub: "编辑 condition / actions / scope 并保存"},
 		}
 		for _, scope := range matrix.PushRuleScopes() {
 			for _, r := range rules[scope] {
@@ -47,15 +48,20 @@ func (c *Controller) showPushRules() {
 					Sub:   scope + " · " + pushRuleActions(r),
 				})
 				if !r.Default {
-					rows = append(rows, overlayRow{
-						Key:   "push:delete|" + scope + "|" + r.RuleID,
-						Label: "删除规则 " + label, Sub: "只影响自定义规则",
-					})
+					rows = append(rows,
+						overlayRow{
+							Key:   "push:ed:load|" + scope + "|" + r.RuleID,
+							Label: "编辑规则 " + label, Sub: "载入完整编辑器",
+						},
+						overlayRow{
+							Key:   "push:delete|" + scope + "|" + r.RuleID,
+							Label: "删除规则 " + label, Sub: "只影响自定义规则",
+						})
 				}
 			}
 		}
 		rows = append(rows, overlayRow{Key: "tool:settings", Label: "‹ 返回设置"})
-		c.openList("通知规则", rows)
+		c.postUI(func() { c.openList("通知规则", rows) })
 	}()
 }
 
@@ -80,6 +86,14 @@ func pushRuleActions(r matrix.PushRule) string {
 }
 
 func (c *Controller) pushRuleAction(key string) {
+	if key == "list" {
+		c.showPushRules()
+		return
+	}
+	if strings.HasPrefix(key, "ed:") {
+		c.pushEditorAction(key)
+		return
+	}
 	if c.session == nil {
 		c.showToast("通知规则需要连接 homeserver")
 		return
@@ -91,12 +105,15 @@ func (c *Controller) pushRuleAction(key string) {
 			return
 		}
 		go func() {
-			if err := c.session.AddPushRuleKeyword(c.ctx, pattern); err != nil {
-				c.showToast("添加失败：" + err.Error())
-				return
-			}
-			c.showToast("已添加关键词规则")
-			c.showPushRules()
+			err := c.session.AddPushRuleKeyword(c.ctx, pattern)
+			c.postUI(func() {
+				if err != nil {
+					c.showToast("添加失败：" + err.Error())
+					return
+				}
+				c.showToast("已添加关键词规则")
+				c.showPushRules()
+			})
 		}()
 		return
 	}
@@ -109,20 +126,26 @@ func (c *Controller) pushRuleAction(key string) {
 	case "toggle":
 		enabled := !c.pushRuleEnabled(scope, id)
 		go func() {
-			if err := c.session.SetPushRuleEnabled(c.ctx, scope, id, enabled); err != nil {
-				c.showToast("修改失败：" + err.Error())
-				return
-			}
-			c.showPushRules()
+			err := c.session.SetPushRuleEnabled(c.ctx, scope, id, enabled)
+			c.postUI(func() {
+				if err != nil {
+					c.showToast("修改失败：" + err.Error())
+					return
+				}
+				c.showPushRules()
+			})
 		}()
 	case "delete":
 		go func() {
-			if err := c.session.DeletePushRule(c.ctx, scope, id); err != nil {
-				c.showToast("删除失败：" + err.Error())
-				return
-			}
-			c.showToast("规则已删除")
-			c.showPushRules()
+			err := c.session.DeletePushRule(c.ctx, scope, id)
+			c.postUI(func() {
+				if err != nil {
+					c.showToast("删除失败：" + err.Error())
+					return
+				}
+				c.showToast("规则已删除")
+				c.showPushRules()
+			})
 		}()
 	}
 }

@@ -300,6 +300,9 @@ func main() {
 	}
 
 	settings := panel.LoadSettings()
+	if err := panel.SettingsLoadError(); err != nil {
+		fmt.Fprintln(os.Stderr, "设置读取警告：", err)
+	}
 	settings.Backend = *backend // informational only; -backend is authoritative
 	useSDF := *sdf || settings.FontSDF
 
@@ -406,6 +409,9 @@ func main() {
 	ctl.SetSavedAccounts(rt.savedAccounts)
 	ctl.SetAccountSwitcher(rt.switchAccount)
 	app.SetOnLayout(ctl.Layout)
+	if err := ctl.InstallDropTarget(); err != nil {
+		fmt.Fprintln(os.Stderr, "窗口拖放未启用：", err, "（"+panel.DropHint()+"）")
+	}
 	if rt.historyWarning != "" {
 		ctl.NotifyHistoryWarning(rt.historyWarning)
 	}

@@ -15,10 +15,22 @@ type Session struct {
 	Store  *Store
 	crypto *Crypto
 	txnSeq atomic.Uint64
+	// Composer Markdown is turned into org.matrix.custom.html on send. Plain
+	// text never produces a formatted_body, so legacy clients are unaffected.
+	richFormatting bool
 }
 
 func NewSession(c *Client, s *Store) *Session {
-	return &Session{Client: c, Store: s}
+	return &Session{Client: c, Store: s, richFormatting: true}
+}
+
+func (s *Session) SetRichFormatting(on bool) { s.richFormatting = on }
+
+func (s *Session) formatText(body string) (string, string) {
+	if !s.richFormatting {
+		return body, ""
+	}
+	return MarkdownToMatrix(body)
 }
 
 // AttachCrypto enables E2EE for this session. Nil leaves everything
@@ -117,20 +129,22 @@ func (s *Session) Send(ctx context.Context, roomID, body string) error {
 	if s.Client == nil {
 		return fmt.Errorf("未连接 homeserver（当前为演示模式）")
 	}
+	plain, formatted := s.formatText(body)
 	txn := s.nextTxn()
-	s.Store.AddLocal(roomID, body, txn)
+	s.Store.AddLocalFormatted(roomID, plain, formatted, txn)
 
 	var eventID string
 	var err error
 	if s.crypto != nil && s.crypto.RoomEncrypted(roomID) {
-		content, encErr := s.crypto.EncryptText(ctx, roomID, body)
+		content, encErr := s.crypto.EncryptTextFormatted(ctx, roomID, plain, formatted)
 		if encErr != nil {
 			s.Store.FailLocal(roomID, txn)
 			return encErr
 		}
 		eventID, err = s.Client.SendEvent(ctx, roomID, "m.room.encrypted", content, txn)
 	} else {
-		eventID, err = s.Client.Send(ctx, roomID, body, txn)
+		content := AddFormatted(map[string]any{"msgtype": "m.text", "body": plain}, formatted)
+		eventID, err = s.Client.SendEvent(ctx, roomID, "m.room.message", content, txn)
 	}
 	if err != nil {
 		s.Store.FailLocal(roomID, txn)

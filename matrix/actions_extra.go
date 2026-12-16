@@ -147,6 +147,23 @@ func (s *Session) PublicRoomsPaged(ctx context.Context, server, search, since st
 	return s.Client.PublicRoomsPaged(ctx, server, search, since, limit)
 }
 
+// SearchMessagesServer is the server-side full-text search facade. It does
+// not merge results into the Store: the UI jumps to a hit through /context.
+func (s *Session) SearchMessagesServer(ctx context.Context, q SearchQuery) (*SearchResult, error) {
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.Client.SearchMessagesServer(ctx, q)
+}
+
+// PublicRoomsFiltered is the directory filter panel's Session facade.
+func (s *Session) PublicRoomsFiltered(ctx context.Context, q DirectoryQuery) (*PublicRoomsPage, error) {
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.Client.PublicRoomsFiltered(ctx, q)
+}
+
 // JumpToEvent loads the timeline around a search hit and merges it into the
 // local transcript. Returns the anchor event ID so the UI can scroll to it.
 func (s *Session) JumpToEvent(ctx context.Context, roomID, eventID string) (string, error) {
