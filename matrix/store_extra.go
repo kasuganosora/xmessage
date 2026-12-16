@@ -282,9 +282,15 @@ func (s *Store) Restore(st PersistedState) {
 		s.history[k] = v
 	}
 	s.directRooms = make(map[string]bool)
-	for _, r := range s.rooms {
-		if r.Direct {
-			s.directRooms[r.ID] = true
+	for i := range s.rooms {
+		if s.rooms[i].Direct {
+			s.directRooms[s.rooms[i].ID] = true
+		}
+		// Snapshots written by older builds have no governance state. A
+		// zero PowerLevels would make the UI think every user is an admin
+		// until the next full /sync, so start from the spec defaults.
+		if s.rooms[i].Power.Users == nil && s.rooms[i].Power.Events == nil {
+			s.rooms[i].Power = DefaultPowerLevels()
 		}
 	}
 	// Receipts are ephemeral EDUs and are not persisted; /sync will refill
@@ -346,6 +352,44 @@ func (s *Store) SetRoomPinnedEvents(roomID string, ids []string) {
 	s.mu.Lock()
 	if i := s.roomIndex(roomID); i >= 0 {
 		s.rooms[i].PinnedEvents = append([]string(nil), ids...)
+	}
+	s.mu.Unlock()
+	s.notify()
+	s.MaybePersist(false)
+}
+
+// ApplyRoomState folds a full /rooms/{id}/state response into the room. The
+// settings screen needs authoritative governance state; an incremental
+// /sync only carries the state events that changed in that window.
+func (s *Store) ApplyRoomState(roomID string, evs []Event) {
+	if roomID == "" || len(evs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	r := s.room(roomID)
+	names := s.namesFor(roomID)
+	for _, ev := range evs {
+		s.applyStateEvent(r, names, ev)
+	}
+	r.DisplayName = cloneNames(names)
+	s.mu.Unlock()
+	s.notify()
+	s.MaybePersist(false)
+}
+
+func (s *Store) SetRoomPublished(roomID string, published bool) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].Published = published
+	}
+	s.mu.Unlock()
+	s.notify()
+}
+
+func (s *Store) SetRoomPower(roomID string, pl PowerLevels) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].Power = pl.clone()
 	}
 	s.mu.Unlock()
 	s.notify()

@@ -4,7 +4,7 @@
 
 - 左边：搜索框 + 会话列表（头像、置顶、未读、免打扰、最后一条消息）
 - 中间：消息气泡流（日期分隔、发送者、时间、已发送标记、附件卡片、引用、编辑/置顶/已读标记、撤回原因、表情回应、富文本与可点击链接）+ 输入框
-- 右边：会话详情（成员、主题、类型、加密、置顶/通知开关、标记已读、邀请接受/拒绝）+ 四个工具入口
+- 右边：会话详情（成员、主题、类型、加密、房间治理、置顶/通知开关、标记已读、邀请接受/拒绝）+ 四个工具入口
 
 协议和界面是分开的：`matrix/` 只管网络和状态，`panel/` 只管画界面，根目录 `main.go` 只负责参数和窗口。
 
@@ -83,7 +83,9 @@ go run -tags goolm . -logout
 - 气泡渲染 `m.in_reply_to` 引用块、「已编辑」「置顶」「已读 N」标记、撤回原因、`m.annotation` 表情胶囊；`org.matrix.custom.html` 会被压平成纯文本（保留换行、去掉标签、解码实体），文本里的 `http(s)://` 链接会高亮且可直接点开系统浏览器
 - 滚到最旧一条时自动用 `/messages` 向前翻页，视口位置保持不变；`/sync` 的 `limited` 时间线会用 `prev_batch` 补齐 gap；`/context` 跳转会把目标事件居中
 - 右栏可以置顶会话、开关消息通知、标记已读（置顶写 `m.tag`，免打扰写 push rules，都会同步到服务端且失败回滚）；收到邀请时右栏直接给出「接受邀请 / 拒绝邀请」；底部四个按钮打开**搜索消息 / 房间与成员 / 账号 / 端到端加密**
-- 房间工具支持创建房间、创建加密房间、发起私聊（同时写 `m.direct`）、加入房间/别名、浏览公开房间目录（按 `next_batch` 翻页）、邀请成员、查看精确成员列表（点成员看资料、发起私聊、移出或封禁）、用户目录搜索、待处理邀请、置顶消息列表、改房间名/主题、开启房间加密、离开房间
+- 房间工具支持创建房间、创建加密房间、创建公开群、创建空间、发起私聊（同时写 `m.direct`）、加入房间/别名、申请加入（knock）、浏览公开房间目录（按 `next_batch` 翻页）、邀请成员、查看精确成员列表（点成员看资料、发起私聊、移出或封禁、设置权限）、用户目录搜索、待处理邀请、置顶消息列表、改房间名/主题、开启房间加密、离开房间
+- **房间设置面板**：权限与管理员（成员等级 0/50/100、任意成员升降级、ban/kick/invite/redact/state_default/events_default/users_default 门槛）、加入方式、历史可见范围、访客访问、公开目录发布、别名与空间层级（发布/删除/解析别名、主别名、添加父子关系）、房间头像（mxc 地址）、房间标签、封禁列表、房间升级、忘记房间、完整状态事件、空间层级浏览与前往升级后的房间
+- 权限判定在客户端先做一遍：右栏显示「我的权限 + 加入方式」，设置行标注「可修改 / 需要更高权限」，权限不足直接提示而不是发一个注定 `M_FORBIDDEN` 的请求
 - 通用结果浮层每页 6 行，带上一页/下一页按钮和页码，长成员列表/目录不会只显示前几行
 - 加密工具列出本账号设备与信任状态，可生成交叉签名、导出/导入恢复密钥、导出/导入密钥种子、启用并上传密钥备份、验证本账号设备（自签名）、从线上密钥备份恢复历史会话密钥
 - 账号工具列出已保存账号并切换（切换会带 `-account` 重启进程，每个账号有独立会话、历史和加密状态），也可登出当前账号
@@ -101,9 +103,11 @@ matrix/
   client.go          Matrix Client-Server API 的一个小子集
   api.go             历史、房间管理、account_data、push rules、目录、presence 等端点
   api_extra.go       邀请处理、封禁/举报、事件与关系查询、资料/状态/房间 state 写入
+  api_rooms.go       权限等级、加入规则、可见性、别名、目录、空间、升级、knock
   relations.go       回复/编辑/表情的 content 构造与加密事件通道
   actions.go         Session 动作：回溯、房间、标记、typing、登出
   actions_extra.go   Session 动作：邀请、用户目录、置顶、编辑历史、上下文跳转等
+  actions_rooms.go   Session 动作：权限校验、房间设置读写、别名/空间/升级
   accounts.go        多账号账本与会话文件命名
   media.go           mxc 解析、媒体上传/下载、认证媒体端点回退
   attachment.go      附件发送、附件下载与解密
@@ -123,6 +127,8 @@ panel/
   overlay.go         统一浮层框架（菜单/搜索/房间/账号/加密/预览/多行编辑）
   overlay_actions.go 浮层动作与房间、消息操作
   tools_extra.go     分页结果浮层、邀请/成员/资料/置顶/目录等动作
+  room_settings.go   房间设置面板与治理动作分发
+  room_settings_lists.go 别名/标签/封禁/层级/版本/状态事件子浮层
   links.go           纯文本 URL 识别、命中检测与系统浏览器打开
   accounts_ui.go     账号切换 UI
   crypto_ui.go       设备与密钥工具 UI
@@ -173,7 +179,9 @@ macOS AppKit 偶发报「NSWindow 只能在主线程实例化」，这是测试�
 `/createRoom`、`/join/{idOrAlias}`、`/publicRooms`（含 `server` / `since` 分页）、`/joined_rooms`、`/user/{userId}/account_data|rooms/.../account_data|tags`、`/pushrules/`、`/user_directory/search`、`/profile/{userId}`（含 `displayname` / `avatar_url` 写入）、`/presence/{userId}/status`（读与写）、
 `/keys/*`、`/sendToDevice`、`/room_keys/keys`、`/_matrix/media/v3/upload`、`/_matrix/client/v1/media/download|thumbnail`。
 
-事件类型：`m.text` / `m.image` / `m.file` / `m.audio` / `m.video` / `m.sticker`、`m.room.encrypted`、`m.room.message`、`m.room.encryption`、`m.room.topic`、`m.room.avatar`、`m.room.pinned_events`、`m.reaction`、`m.room.redaction`、`m.replace` / `m.in_reply_to` / `m.annotation` 关系、`m.receipt`、`m.tag`、`m.room_key_request`。
+房间治理另有一组端点：`/rooms/{roomId}/state`（完整状态）、`/rooms/{roomId}/state/{eventType}[/{stateKey}]`、`/rooms/{roomId}/upgrade`、`/rooms/{roomId}/hierarchy` 的稳定化路径 **`/_matrix/client/v1/rooms/{roomId}/hierarchy`**（MSC2946 不在 v3 前缀下）、`/directory/list/room/{roomId}`、`/directory/room/{alias}`、`/publicRooms`、`/knock/{roomIdOrAlias}`、`/capabilities`、`/versions` 派生可用房间版本。
+
+事件类型：`m.text` / `m.image` / `m.file` / `m.audio` / `m.video` / `m.sticker`、`m.room.encrypted`、`m.room.message`、`m.room.encryption`、`m.room.topic`、`m.room.avatar`、`m.room.pinned_events`、`m.reaction`、`m.room.redaction`、`m.replace` / `m.in_reply_to` / `m.annotation` 关系、`m.receipt`、`m.tag`、`m.room_key_request`；治理状态包括 `m.room.create`、`m.room.power_levels`、`m.room.join_rules`、`m.room.history_visibility`、`m.room.guest_access`、`m.room.canonical_alias`、`m.room.tombstone`、`m.space.parent` / `m.space.child`。
 
 `/sync` 的响应只解析需要的字段，状态由 `Store` 折叠成一份 detached 快照给 UI 读；网络 goroutine 和渲染线程互不持锁。几个容易踩坑的协议细节已经处理（多数是真 homeserver 上验证出来的）：
 
@@ -182,7 +190,7 @@ macOS AppKit 偶发报「NSWindow 只能在主线程实例化」，这是测试�
 - `m.direct` 是私聊唯一的持久标记：`is_direct` 创建参数不会由服务端保存，只有 account_data 会。创建私聊时由客户端合并写入。
 - typing 是只在变化时下发的 EDU，房间因别的原因出现在 `rooms.join` 时不能清掉上一次的「正在输入」。
 - `/sync` 回显通过 `unsigned.transaction_id` 和本地 txn id 去重；长轮询可能比 `/send` 响应更早收到回显，此时回显仍要作为正常消息渲染。
-- `M_LIMIT_EXCEEDED` 按 `retry_after_ms` 重试，发送复用同一个 txn id 保持幂等；`M_UNKNOWN_TOKEN` 停止轮询并提示重新登录。
+- `M_LIMIT_EXCEEDED` 按 `retry_after_ms` 重试，发送复用同一个 txn id 保持幂等；`M_UNKNOWN_TOKEN` 停止轮询并提示重新登录。同样的限流重试也用在**幂等 PUT** 上：发送有 txn id、state 事件按 `(type, state_key)` 唯一、资料和 presence 写入可重复，因此状态写、资料写连续触发 429 时不会直接失败。
 - 已读标记只使用服务端事件 ID，乐观的 `local:` 行不会发出必失败的请求；`/read_markers` 会同时写 `m.read` 与 `m.fully_read`，不能再用 account_data 写 `m.fully_read`（Synapse 会回 `M_BAD_JSON` 405）。
 - `m.receipt` 是增量 EDU，只更新提到的用户，不能因为房间因其它原因出现在 `rooms.join` 就清空旧回执；`m.tag` 和 `m.room.pinned_events` 分别在房间 account_data 与 state 里同步。
 - `/relations` 是可选 MSC，部分 homeserver 返回 `M_UNRECOGNIZED` 404，编辑历史会先读本地版本、再退回 `/event` 取原文，不强依赖该端点。
@@ -211,9 +219,23 @@ macOS AppKit 偶发报「NSWindow 只能在主线程实例化」，这是测试�
 
 `matrix/crypto.go`、`crypto_extra.go` 与 `crypto_backup.go` 是唯一知道加密的模块；`Store` 只暴露一个 decryptor 钩子，`Session` 只在发送时判断房间是否加密。加密房间状态、成员和设备共享列表由 `/sync` 的 state 与 timeline 共同维护（lazy_load_members 下成员事件常常只在 timeline 出现）。
 
+### 房间治理
+
+`m.room.power_levels` 折叠成 `Room.Power`（`ban` / `kick` / `invite` / `redact` / `state_default` / `events_default` / `users_default` / `events` / `users` / `notifications`），`Store.Snapshot()` 会深拷贝它和治理字段，UI 拿到的始终是 detached 快照。`/sync` 是增量，设置面板因此会先拉 `/rooms/{id}/state` 再合并（`ApplyRoomState`），避免只看到本轮 sync 变化的那一两个 state 事件。旧持久化快照恢复时会补上 `DefaultPowerLevels()`，不会因为缺字段把所有人当成 0 权限。
+
+权限判定统一走 `PowerLevels.Needed` / `Can` / `CanState` 和 `Room.EffectivePower`：`Session.CanManage`、`SetUserPower`、`UpdatePowerThreshold`、`WriteRoomState` 都在发请求之前本地拦截，权限不足直接提示而不是发一个注定 `M_FORBIDDEN` 的请求。权限等级和门槛写入用 read-modify-write，并且不允许把别人设得高于自己、也不允许改动同级或更高权限的成员。
+
+几个真机上验证出来的坑：
+
+- **新版 room version（如 v12）会把创建者从 `power_levels.users` 里省略，但服务端仍按 100 授权。** 按 `users_default` 判断会把所有管理操作都判成「无权限」；`EffectivePower` 让显式 entry 优先，否则创建者隐含 100。
+- **空间层级用 `/_matrix/client/v1/rooms/{roomId}/hierarchy`**，不是 v3 前缀，写成 v3 会拿到 `M_UNRECOGNIZED (404)`。
+- **`/directory/list/room/{id}` 写 `public` 可能被服务端拒绝**（Synapse 默认 `room_list_publication_rules` 为空，创建房间时带 `visibility=public` 也不等于已发布到目录）。读取、取消发布仍可正常工作，测试里会容忍该限制。
+- `m.room.canonical_alias` 的 `alt_aliases`、tombstone 的 `replacement_room`、空间父子关系都折叠进 `Room`，并派生出系统消息（例如「房间已升级」），设置面板可以直接跳到升级后的房间。
+- `m.room.power_levels` 等 state 事件的写入是幂等 PUT，走统一的 `retry_after_ms` 重试；`CreateRoomEx` 支持 `preset` / `visibility` / `creation_content.type=m.space` / `initial_state` 写加密与初始权限，简单创建仍走原来的 `CreateRoom`。
+
 ## 用真实 homeserver 联调
 
-`matrix/integration_test.go` 跑基础链路；`matrix/real_features_test.go` 跑加密房间 + 媒体的完整链路（创建加密房间 → 两设备密钥交换 → 加密文本 → 线上确认为密文 → 加密附件 → 明文附件 → 重启密钥后仍能解密），以及 `TestRealCrossSigning`（UIA 交叉签名 → 恢复密钥导入 → 密钥种子导出导入 → 设备信任列表）；`matrix/real_second_wave_test.go` 跑邀请/举报/置顶/资料/presence/上下文跳转/编辑历史等协议端点；`matrix/real_key_backup_test.go` 跑密钥备份写入端与幂等性。默认全部跳过，指向可丢弃的测试服务器即可：
+`matrix/integration_test.go` 跑基础链路；`matrix/real_features_test.go` 跑加密房间 + 媒体的完整链路（创建加密房间 → 两设备密钥交换 → 加密文本 → 线上确认为密文 → 加密附件 → 明文附件 → 重启密钥后仍能解密），以及 `TestRealCrossSigning`（UIA 交叉签名 → 恢复密钥导入 → 密钥种子导出导入 → 设备信任列表）；`matrix/real_second_wave_test.go` 跑邀请/举报/置顶/资料/presence/上下文跳转/编辑历史等协议端点；`matrix/real_key_backup_test.go` 跑密钥备份写入端与幂等性；`matrix/real_rooms_test.go` 的 `TestRealRoomGovernance` 跑群治理链路（公开房间 → 目录可见性 → 完整 state / 权限等级 → join rules / history visibility / guest access → 别名生命周期 → 权限判定与升降级 → 封禁列表 → 设置加载 → 房间版本 / 空间层级）。默认全部跳过，指向可丢弃的测试服务器即可：
 
 ```bash
 MATRIX_TEST_HOMESERVER=http://example.internal:8008 \
@@ -230,9 +252,16 @@ go test -tags goolm ./matrix -run 'TestRealMediaAndE2EE|TestRealCrossSigning' -v
 # 交叉签名/密钥备份写入端需要 A 的密码做 UIA，并复用同一 state 目录
 MATRIX_TEST_PASSWORD_A=<password-a> \
 go test -tags goolm ./matrix -run 'TestRealSecondWave|TestRealKeyBackupWrite' -v
+
+# 群治理回归只需要一个 token
+MATRIX_TEST_HOMESERVER=http://example.internal:8008 \
+MATRIX_TEST_TOKEN=<token> \
+go test -tags goolm ./matrix -run TestRealRoomGovernance -v
 ```
 
 基础链路也可以设 `MATRIX_TEST_TOKEN` 复用已有设备直登，避免共享测试服务器反复 `/login` 触发限流；登录本身会按 `retry_after_ms` 重试。测试里的建房间/加入会按 `retry_after_ms` 重试，但同一对设备短时间内反复跑仍会耗尽 Synapse 的房间创建配额，这种情况下换一对新设备或可丢弃的服务器即可。state 目录按 `device_id` 分，同一设备反复跑必须复用同一目录；如果删了它而服务端仍登记该设备的旧密钥，启动时会直接报一次性密钥冲突，这是状态损坏的明确信号，换新设备重跑即可。
+
+全套 `TestReal*` 连跑会连续写 state、资料和 presence，客户端的幂等 PUT 会按 `retry_after_ms` 自动重试，所以 `-run '^TestReal'` 也能整体通过。`TestRealRoomGovernance` 在 Synapse 默认配置下会记一条「服务端不允许发布到目录」，这不是客户端失败：要测发布端点需给该服务器配置 `room_list_publication_rules`。空间层级端点走 `/_matrix/client/v1/.../hierarchy`，用 Synapse 源码里的 `PATTERNS` 核对过稳定化后的路径。
 
 ## 剩余边界
 
@@ -241,4 +270,5 @@ go test -tags goolm ./matrix -run 'TestRealSecondWave|TestRealKeyBackupWrite' -v
 - 没有音视频内嵌播放、上传进度/取消、粘贴或拖拽发送；点击附件一律预览或保存到 `~/Downloads`。
 - 没有线程（thread）、推送规则编辑 UI、消息本地全文索引（搜索是内存里对已保留行的扫描）、消息本地加密存储。
 - read receipt 只显示「已读 N」人数，没有头像列表；编辑历史是文本版本列表，没有逐版本 diff；房间目录支持 `next_batch` 分页但没有完整的目录筛选 UI。
+- 房间治理的读取与写入都已覆盖，但 `restricted` 加入规则只能切换、不能编辑 `allowed` 空间清单；空间父子关系只能逐条添加和浏览层级，没有批量或拖拽式管理界面。
 - 演示模式的示例会话和自动回复只是为了看布局，不代表真实服务器行为。

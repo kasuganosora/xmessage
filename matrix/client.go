@@ -312,17 +312,28 @@ func (c *Client) SendEvent(ctx context.Context, roomID, eventType string,
 	content any, txnID string) (string, error) {
 	path := apiPrefix + "/rooms/" + url.PathEscape(roomID) +
 		"/send/" + url.PathEscape(eventType) + "/" + url.PathEscape(txnID)
+	var out struct {
+		EventID string `json:"event_id"`
+	}
+	if err := c.doWithRateLimit(ctx, http.MethodPut, path, content, &out, maxSendRetries); err != nil {
+		return "", err
+	}
+	return out.EventID, nil
+}
+
+// doWithRateLimit honours M_LIMIT_EXCEEDED.retry_after_ms. Only idempotent
+// PUTs use it: send events have a transaction ID and state events are keyed
+// by (type, state_key), so a retry can never create a duplicate.
+func (c *Client) doWithRateLimit(ctx context.Context, method, path string,
+	body, out any, maxAttempts int) error {
 	for attempt := 0; ; attempt++ {
-		var out struct {
-			EventID string `json:"event_id"`
-		}
-		err := c.do(ctx, http.MethodPut, path, content, &out)
+		err := c.do(ctx, method, path, body, out)
 		if err == nil {
-			return out.EventID, nil
+			return nil
 		}
 		var me *MatrixError
-		if attempt >= maxSendRetries || !errors.As(err, &me) || me.Code != "M_LIMIT_EXCEEDED" {
-			return "", err
+		if attempt >= maxAttempts || !errors.As(err, &me) || me.Code != "M_LIMIT_EXCEEDED" {
+			return err
 		}
 		wait := time.Duration(me.RetryAfterMS) * time.Millisecond
 		if wait <= 0 {
@@ -333,7 +344,7 @@ func (c *Client) SendEvent(ctx context.Context, roomID, eventType string,
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return ctx.Err()
 		case <-time.After(wait):
 		}
 	}

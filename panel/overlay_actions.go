@@ -19,7 +19,11 @@ func (c *Controller) rowsFor(kind int) []overlayRow {
 			{Key: "room:create", Label: "创建房间", Sub: "用输入框里的名字建一个私聊预设房间"},
 			{Key: "room:createdm", Label: "发起私聊", Sub: "输入框里填 @user:server"},
 			{Key: "room:createenc", Label: "创建加密房间", Sub: "启用端到端加密"},
+			{Key: "room:createpublic", Label: "创建公开群", Sub: "输入框填群名，公开加入并发布到目录"},
+			{Key: "room:createspace", Label: "创建空间", Sub: "输入框填空间名，可收纳子房间"},
+			{Key: "room:settings", Label: "房间设置", Sub: "权限、加入方式、别名、目录、升级等"},
 			{Key: "room:join", Label: "加入房间", Sub: "输入框里填房间 ID 或别名"},
+			{Key: "room:knock", Label: "申请加入房间", Sub: "输入框里填房间 ID 或别名（knock）"},
 			{Key: "room:public", Label: "浏览公开房间", Sub: "输入框可填搜索关键词（可留空）"},
 			{Key: "room:invite", Label: "邀请成员", Sub: "输入框里填 @user:server"},
 			{Key: "room:members", Label: "查看成员", Sub: "点击成员可查看资料、移出或封禁"},
@@ -215,7 +219,7 @@ func (c *Controller) roomAction(action, value string) {
 		}()
 	}
 	switch action {
-	case "create", "createdm", "createenc":
+	case "create", "createdm", "createenc", "createpublic", "createspace":
 		name := trimmed
 		invite := []string(nil)
 		direct := action == "createdm"
@@ -227,9 +231,22 @@ func (c *Controller) roomAction(action, value string) {
 			invite = []string{trimmed}
 			name = ""
 		}
+		if (action == "createpublic" || action == "createspace") && trimmed == "" {
+			c.showToast("先填写名称")
+			return
+		}
 		enc := action == "createenc"
 		go func() {
-			id, err := c.session.CreateRoom(c.ctx, name, "", direct, invite, enc)
+			var id string
+			var err error
+			if action == "createpublic" || action == "createspace" {
+				id, err = c.session.CreateRoomWithOptions(c.ctx, matrix.RoomCreateOptions{
+					Name: name, Preset: "public_chat", Visibility: "public",
+					Space: action == "createspace",
+				})
+			} else {
+				id, err = c.session.CreateRoom(c.ctx, name, "", direct, invite, enc)
+			}
 			if err != nil {
 				c.showToast("创建失败：" + err.Error())
 				return

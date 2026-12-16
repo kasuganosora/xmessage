@@ -362,7 +362,7 @@ func (c *Client) SendState(ctx context.Context, roomID, eventType, stateKey stri
 	if stateKey != "" {
 		path += "/" + url.PathEscape(stateKey)
 	}
-	if err := c.do(ctx, http.MethodPut, path, content, &out); err != nil {
+	if err := c.doWithRateLimit(ctx, http.MethodPut, path, content, &out, maxSendRetries); err != nil {
 		return "", err
 	}
 	return out.EventID, nil

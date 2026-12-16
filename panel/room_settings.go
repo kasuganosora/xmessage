@@ -1,0 +1,367 @@
+package panel
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"matrix-client/matrix"
+)
+
+// Room settings sheet. Every governance write goes through Session, which
+// checks the local power levels first; rows that the current user cannot
+// use are labelled instead of silently failing with M_FORBIDDEN.
+
+func (c *Controller) govAllowed(eventType string) bool {
+	return c.session != nil && !c.demo && c.session.CanManage(c.selected, eventType)
+}
+
+func (c *Controller) govUserID() string {
+	if c.store == nil {
+		return ""
+	}
+	return c.store.Snapshot().UserID
+}
+
+func (c *Controller) govLabel(eventType string) string {
+	if c.govAllowed(eventType) {
+		return "可修改"
+	}
+	return "需要更高权限"
+}
+
+func (c *Controller) openRoomSettings() {
+	if c.session == nil || c.demo {
+		c.showToast("房间设置需要连接 homeserver")
+		return
+	}
+	room := c.selected
+	if room == "" {
+		c.showToast("先选择一个房间")
+		return
+	}
+	c.openList("房间设置", []overlayRow{{Key: "hint", Label: "正在读取房间状态…"}})
+	go func() {
+		r, err := c.session.LoadRoomSettings(c.ctx, room)
+		if err != nil {
+			c.showToast("读取房间设置失败：" + err.Error())
+			return
+		}
+		c.setOverlayRows(c.settingsRows(r))
+	}()
+}
+
+func (c *Controller) settingsRows(r matrix.Room) []overlayRow {
+	me := c.govUserID()
+	level := r.Power.UserLevel(me)
+	rows := []overlayRow{
+		{Key: "hint", Label: "房间设置 · " + r.Name,
+			Sub: fmt.Sprintf("我的权限 %d · %s · 房间版本 %s", level,
+				joinRuleText(r.JoinRule), nonEmpty(r.RoomVersion, "1"))},
+		{Key: "gov:permissions", Label: "权限与管理员", Sub: "成员等级、各项操作门槛"},
+		{Key: "gov:joinrule", Label: "加入方式", Sub: "当前 " + joinRuleText(r.JoinRule) + " · " + c.govLabel("m.room.join_rules")},
+		{Key: "gov:history", Label: "历史消息可见范围", Sub: "当前 " + historyText(r.HistoryVisibility) + " · " + c.govLabel("m.room.history_visibility")},
+		{Key: "gov:guest", Label: "访客访问", Sub: "当前 " + guestText(r.GuestAccess) + " · " + c.govLabel("m.room.guest_access")},
+		{Key: "gov:directory", Label: "公开目录", Sub: map[bool]string{true: "已发布到公开目录", false: "未发布"}[r.Published]},
+		{Key: "gov:alias", Label: "房间别名", Sub: "主别名 " + nonEmpty(r.CanonicalAlias, "（无）")},
+		{Key: "gov:avatar", Label: "设置房间头像", Sub: "输入框填 mxc:// 地址 · " + c.govLabel("m.room.avatar")},
+		{Key: "gov:tags", Label: "房间标签", Sub: "查看本房间的 account_data 标签"},
+		{Key: "gov:bans", Label: "封禁列表", Sub: "查看并解除封禁"},
+		{Key: "gov:hierarchy", Label: "空间层级", Sub: "查看子房间 / 父空间"},
+		{Key: "gov:upgrade", Label: "升级房间版本", Sub: "创建后继房间并写入 tombstone"},
+		{Key: "gov:forget", Label: "从服务器忘记房间", Sub: "需要已离开该房间"},
+		{Key: "gov:knock", Label: "申请加入房间", Sub: "输入框填房间 ID 或别名"},
+		{Key: "gov:state", Label: "查看完整状态事件", Sub: "列出服务端当前 state"},
+	}
+	if r.Tombstone != "" {
+		rows = append(rows, overlayRow{
+			Key: "gov:successor|" + r.Tombstone, Label: "前往升级后的房间", Sub: r.Tombstone})
+	}
+	if r.IsSpace {
+		rows[0].Label = "空间设置 · " + r.Name
+	}
+	return rows
+}
+
+func nonEmpty(v, fallback string) string {
+	if v == "" {
+		return fallback
+	}
+	return v
+}
+
+func joinRuleText(rule string) string {
+	switch rule {
+	case "public":
+		return "公开加入"
+	case "invite":
+		return "仅邀请"
+	case "knock":
+		return "申请加入"
+	case "restricted":
+		return "受限（空间成员）"
+	default:
+		return "仅邀请（默认）"
+	}
+}
+
+func historyText(vis string) string {
+	switch vis {
+	case "world_readable":
+		return "任何人"
+	case "shared":
+		return "加入后可见全部"
+	case "invited":
+		return "受邀后可见"
+	case "joined":
+		return "仅加入后"
+	default:
+		return "加入后可见全部（默认）"
+	}
+}
+
+func guestText(access string) string {
+	switch access {
+	case "can_join":
+		return "允许访客"
+	case "forbidden":
+		return "禁止访客"
+	default:
+		return "禁止访客（默认）"
+	}
+}
+
+func (c *Controller) governanceAction(rest string) {
+	parts := strings.SplitN(rest, "|", 3)
+	op := parts[0]
+	value, extra := "", ""
+	if len(parts) > 1 {
+		value = parts[1]
+	}
+	if len(parts) > 2 {
+		extra = parts[2]
+	}
+	input := strings.TrimSpace(c.modalInput.Value())
+	room := c.selected
+	switch op {
+	case "permissions":
+		c.showPowerLevels()
+	case "joinrule":
+		c.showChoice("加入方式", "gov:setjoin|", []choice{
+			{"public", "公开加入"}, {"invite", "仅邀请"},
+			{"knock", "申请加入"}, {"restricted", "受限（空间成员）"},
+		})
+	case "history":
+		c.showChoice("历史消息可见范围", "gov:sethistory|", []choice{
+			{"world_readable", "任何人"}, {"shared", "加入后可见全部"},
+			{"invited", "受邀后可见"}, {"joined", "仅加入后"},
+		})
+	case "guest":
+		c.showChoice("访客访问", "gov:setguest|", []choice{
+			{"can_join", "允许访客"}, {"forbidden", "禁止访客"},
+		})
+	case "directory":
+		c.showChoice("公开目录", "gov:setdirectory|", []choice{
+			{"public", "发布到公开目录"}, {"private", "从公开目录移除"},
+		})
+	case "alias":
+		c.showAliasOptions()
+	case "avatar":
+		c.runGov(func() error {
+			return c.session.WriteRoomState(c.ctx, room, "m.room.avatar", func() error {
+				return c.session.SetRoomAvatar(c.ctx, room, input)
+			})
+		}, "房间头像已更新", "先填写 mxc:// 地址")
+	case "tags":
+		c.showRoomTags()
+	case "bans":
+		c.showBans()
+	case "hierarchy":
+		c.showHierarchy()
+	case "upgrade":
+		c.showUpgradeVersions()
+	case "forget":
+		c.runGov(func() error {
+			if err := c.session.ForgetRoom(c.ctx, room); err != nil {
+				return err
+			}
+			c.store.DropRoom(room)
+			return nil
+		}, "已从服务器忘记该房间", "")
+	case "knock":
+		if input == "" {
+			c.showToast("先填写房间 ID 或别名")
+			return
+		}
+		c.runGov(func() error {
+			_, err := c.session.KnockRoom(c.ctx, input)
+			return err
+		}, "申请已提交", "")
+	case "state":
+		c.showStateEvents()
+	case "successor":
+		c.showChoice("升级后的房间", "gov:goto|", []choice{{value, "跳转到 " + value}})
+	case "goto":
+		c.selected = value
+		c.chatOff = 0
+		c.closeOverlay()
+		c.refresh()
+	case "setjoin":
+		c.runGov(func() error { return c.session.SetJoinRule(c.ctx, room, value) }, "加入方式已更新", "")
+	case "sethistory":
+		c.runGov(func() error { return c.session.SetHistoryVisibility(c.ctx, room, value) }, "历史可见范围已更新", "")
+	case "setguest":
+		c.runGov(func() error { return c.session.SetGuestAccess(c.ctx, room, value) }, "访客访问已更新", "")
+	case "setdirectory":
+		c.runGov(func() error { return c.session.SetRoomDirectoryVisibility(c.ctx, room, value) },
+			"目录可见性已更新", "")
+	case "poweruser":
+		c.showPowerInput(value)
+	case "powerbyid":
+		if !strings.HasPrefix(input, "@") {
+			c.showToast("先在输入框填 @user:server")
+			return
+		}
+		c.showPowerInput(input)
+	case "threshold":
+		c.showThresholdInput(value)
+	case "setlevel":
+		level, err := strconv.Atoi(extra)
+		if err != nil {
+			c.showToast("权限等级无效")
+			return
+		}
+		c.runGov(func() error { return c.session.SetUserPower(c.ctx, room, value, level) },
+			"成员权限已更新", "")
+	case "setthresholdlevel":
+		level, err := strconv.Atoi(extra)
+		if err != nil {
+			c.showToast("权限门槛无效")
+			return
+		}
+		c.runGov(func() error { return c.session.UpdatePowerThreshold(c.ctx, room, value, level) },
+			"权限门槛已更新", "")
+	case "unban":
+		c.runGov(func() error { return c.session.UnbanUser(c.ctx, room, value) }, "已解除封禁", "")
+	case "upgradeversion":
+		c.runGov(func() error {
+			id, err := c.session.UpgradeRoom(c.ctx, room, value)
+			if err == nil {
+				c.showToast("已升级，新房间 " + id)
+			}
+			return err
+		}, "房间已升级", "")
+	case "setalias":
+		c.runGov(func() error { return c.session.PublishAlias(c.ctx, input, room) },
+			"别名已发布", "先填写 #alias:server")
+	case "canonical":
+		c.runGov(func() error { return c.session.SetCanonicalAlias(c.ctx, room, input, nil) },
+			"主别名已更新", "先填写 #alias:server")
+	case "delalias":
+		c.runGov(func() error { return c.session.RemoveAlias(c.ctx, input) },
+			"别名已删除", "先填写 #alias:server")
+	case "resolve":
+		if input == "" {
+			c.showToast("先填写 #alias:server")
+			return
+		}
+		go func() {
+			id, err := c.session.ResolveAlias(c.ctx, input)
+			if err != nil {
+				c.showToast("解析失败：" + err.Error())
+				return
+			}
+			c.showToast("别名指向 " + id)
+			c.setOverlayRows([]overlayRow{
+				{Key: "hint", Label: input, Sub: id},
+				{Key: "gov:goto|" + id, Label: "切换到该房间"},
+			})
+		}()
+	case "child":
+		c.runGov(func() error {
+			return c.session.SetSpaceChild(c.ctx, room, input, nil)
+		}, "已添加子房间", "先填写子房间 ID")
+	case "parent":
+		c.runGov(func() error {
+			return c.session.SetSpaceParent(c.ctx, room, input, nil)
+		}, "已设置父空间", "先填写父空间 ID")
+	case "settings":
+		c.openRoomSettings()
+	}
+}
+
+type choice struct{ value, label string }
+
+func (c *Controller) showChoice(title, prefix string, choices []choice) {
+	rows := make([]overlayRow, 0, len(choices)+1)
+	rows = append(rows, overlayRow{Key: "hint", Label: title, Sub: "点选一项立即生效"})
+	for _, ch := range choices {
+		rows = append(rows, overlayRow{Key: prefix + ch.value, Label: ch.label})
+	}
+	rows = append(rows, overlayRow{Key: "gov:settings", Label: "‹ 返回房间设置"})
+	c.openList(title, rows)
+}
+
+// runGov closes the sheet, runs the write on a goroutine and reports the
+// outcome. Empty input is only required when needInput is set.
+func (c *Controller) runGov(fn func() error, ok, needInput string) {
+	if needInput != "" && strings.TrimSpace(c.modalInput.Value()) == "" {
+		c.showToast(needInput)
+		return
+	}
+	c.runAsync(fn, ok)
+}
+
+func (c *Controller) showPowerLevels() {
+	room := c.selected
+	go func() {
+		pl, err := c.session.RoomPowerLevels(c.ctx, room)
+		if err != nil {
+			c.showToast("读取权限失败：" + err.Error())
+			return
+		}
+		me := c.govUserID()
+		rows := []overlayRow{
+			{Key: "hint", Label: "权限管理", Sub: fmt.Sprintf("我的权限 %d · 改权限需要 %d",
+				pl.UserLevel(me), pl.StateDefault)},
+			{Key: "gov:settings", Label: "‹ 返回房间设置"},
+		}
+		users := make([]string, 0, len(pl.Users))
+		for u := range pl.Users {
+			users = append(users, u)
+		}
+		sort.Strings(users)
+		rows = append(rows, overlayRow{
+			Key: "gov:powerbyid", Label: "给任意成员设置权限",
+			Sub: "输入框填 @user:server 后点此行"})
+		for _, u := range users {
+			rows = append(rows, overlayRow{
+				Key: "gov:poweruser|" + u, Label: u,
+				Sub: "当前 " + strconv.Itoa(pl.Users[u]) + " · 点选新等级"})
+		}
+		for _, item := range []struct{ key, label string }{
+			{"ban", "封禁门槛"}, {"kick", "移出门槛"},
+			{"invite", "邀请门槛"}, {"redact", "撤回他人消息门槛"},
+			{"state_default", "改房间设置门槛"}, {"events_default", "发消息门槛"},
+			{"users_default", "新成员默认权限"},
+		} {
+			rows = append(rows, overlayRow{
+				Key: "gov:threshold|" + item.key, Label: item.label,
+				Sub: "当前 " + strconv.Itoa(pl.Needed(item.key)) + " · 点选新门槛"})
+		}
+		c.openList("权限与管理员", rows)
+	}()
+}
+
+func (c *Controller) showPowerInput(userID string) {
+	c.showChoice("设置 "+userID+" 的权限", "gov:setlevel|"+userID+"|", []choice{
+		{"0", "0 · 普通成员"}, {"50", "50 · 版主"}, {"100", "100 · 管理员"},
+	})
+}
+
+func (c *Controller) showThresholdInput(key string) {
+	c.showChoice("设置门槛", "gov:setthresholdlevel|"+key+"|", []choice{
+		{"0", "0 · 所有人"}, {"50", "50 · 版主以上"}, {"100", "100 · 仅管理员"},
+	})
+}

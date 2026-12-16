@@ -18,6 +18,8 @@ func (c *Controller) openList(title string, rows []overlayRow) {
 
 func (c *Controller) extraAction(key string) {
 	switch {
+	case strings.HasPrefix(key, "gov:"):
+		c.governanceAction(strings.TrimPrefix(key, "gov:"))
 	case strings.HasPrefix(key, "page:public|"):
 		c.showPublicRooms("", strings.TrimPrefix(key, "page:public|"))
 	case strings.HasPrefix(key, "user:"):
@@ -100,6 +102,17 @@ func (c *Controller) extraRoomAction(action, value string) {
 	}
 	room := c.selected
 	switch action {
+	case "settings":
+		c.openRoomSettings()
+	case "knock":
+		if value == "" {
+			c.showToast("先填写房间 ID 或别名")
+			return
+		}
+		c.runAsync(func() error {
+			_, err := c.session.KnockRoom(c.ctx, value)
+			return err
+		}, "申请已提交")
 	case "find":
 		if strings.TrimSpace(value) == "" {
 			c.showToast("先填写名字关键词")
@@ -282,7 +295,9 @@ func (c *Controller) openUserProfile(userID string) {
 			rows = append(rows,
 				overlayRow{Key: "list:kick|" + userID, Label: "移出当前房间"},
 				overlayRow{Key: "list:ban|" + userID, Label: "封禁该用户"},
-				overlayRow{Key: "list:unban|" + userID, Label: "解除封禁"})
+				overlayRow{Key: "list:unban|" + userID, Label: "解除封禁"},
+				overlayRow{Key: "gov:poweruser|" + userID, Label: "设置该成员权限",
+					Sub: "点选新的权限等级"})
 		}
 		c.ovTitle = label
 		c.setOverlayRows(append([]overlayRow{{Key: "hint", Label: label, Sub: strings.Join(sub, " · ")}}, rows...))

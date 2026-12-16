@@ -36,6 +36,145 @@ type Room struct {
 	PinnedEvents []string
 	Typing       []string
 	DisplayName  map[string]string // user ID -> room display name
+
+	// Governance state, folded from /sync state and timeline events. These
+	// let the UI tell whether an action is allowed before hitting a
+	// homeserver that would only answer M_FORBIDDEN.
+	Power             PowerLevels
+	JoinRule          string
+	HistoryVisibility string
+	GuestAccess       string
+	CanonicalAlias    string
+	AltAliases        []string
+	RoomVersion       string
+	Creator           string
+	IsSpace           bool
+	Tombstone         string // replacement room from m.room.tombstone
+	TombstoneBody     string
+	SpaceParents      []string
+	SpaceChildren     []string
+	Published         bool // directory visibility, read separately from /sync
+}
+
+// PowerLevels mirrors the m.room.power_levels content. Zero values are
+// meaningful, so no field is omitempty: writing a partial content resets
+// every threshold the server would otherwise default to 50.
+type PowerLevels struct {
+	Ban           int            `json:"ban"`
+	Events        map[string]int `json:"events"`
+	EventsDefault int            `json:"events_default"`
+	Invite        int            `json:"invite"`
+	Kick          int            `json:"kick"`
+	Notifications map[string]int `json:"notifications"`
+	Redact        int            `json:"redact"`
+	StateDefault  int            `json:"state_default"`
+	Users         map[string]int `json:"users"`
+	UsersDefault  int            `json:"users_default"`
+}
+
+// DefaultPowerLevels is what a homeserver assumes when the room has no
+// explicit m.room.power_levels event: the creator has 100, state changes
+// need 50 and ordinary messages need 0.
+func DefaultPowerLevels() PowerLevels {
+	return PowerLevels{
+		Ban: 50, EventsDefault: 0, Invite: 50, Kick: 50,
+		Notifications: map[string]int{"room": 50}, Redact: 50,
+		StateDefault: 50, UsersDefault: 0,
+		Events: map[string]int{}, Users: map[string]int{},
+	}
+}
+
+func (p PowerLevels) clone() PowerLevels {
+	out := p
+	out.Events = make(map[string]int, len(p.Events))
+	out.Users = make(map[string]int, len(p.Users))
+	out.Notifications = make(map[string]int, len(p.Notifications))
+	for k, v := range p.Events {
+		out.Events[k] = v
+	}
+	for k, v := range p.Users {
+		out.Users[k] = v
+	}
+	for k, v := range p.Notifications {
+		out.Notifications[k] = v
+	}
+	return out
+}
+
+// UserLevel resolves a user's power, falling back to users_default.
+func (p PowerLevels) UserLevel(userID string) int {
+	if v, ok := p.Users[userID]; ok {
+		return v
+	}
+	return p.UsersDefault
+}
+
+// Needed returns the power required for one action. "state" means sending
+// an arbitrary state event; any other name is treated as an event type.
+func (p PowerLevels) Needed(action string) int {
+	switch action {
+	case "ban":
+		return p.Ban
+	case "invite":
+		return p.Invite
+	case "kick":
+		return p.Kick
+	case "redact":
+		return p.Redact
+	case "state", "state_default":
+		return p.StateDefault
+	case "events_default":
+		return p.EventsDefault
+	case "users_default":
+		return p.UsersDefault
+	case "room":
+		return p.Notifications["room"]
+	default:
+		if v, ok := p.Events[action]; ok {
+			return v
+		}
+		return p.EventsDefault
+	}
+}
+
+// Can reports whether a user may perform an action (message events use
+// events_default unless the type has its own entry).
+func (p PowerLevels) Can(userID, action string) bool {
+	return p.Allowed(p.UserLevel(userID), action)
+}
+
+// CanState checks state event writes: state_default is the fallback, not
+// events_default, and a per-type entry in events overrides it.
+func (p PowerLevels) CanState(userID, eventType string) bool {
+	return p.AllowedState(p.UserLevel(userID), eventType)
+}
+
+func (p PowerLevels) Allowed(level int, action string) bool {
+	return level >= p.Needed(action)
+}
+
+func (p PowerLevels) AllowedState(level int, eventType string) bool {
+	need := p.StateDefault
+	if v, ok := p.Events[eventType]; ok {
+		need = v
+	}
+	return level >= need
+}
+
+// EffectivePower resolves the power of a user in this room. Homeservers on
+// newer room versions may omit the room creator from power_levels.users and
+// still authorize them at level 100; treating them as users_default would
+// make every admin action look forbidden. An explicit entry always wins.
+func (r Room) EffectivePower(userID string) int {
+	if userID != "" && userID == r.Creator {
+		if level, ok := r.Power.Users[userID]; ok {
+			return level
+		}
+		if r.Power.UsersDefault < 100 {
+			return 100
+		}
+	}
+	return r.Power.UserLevel(userID)
 }
 
 // Attachment describes media carried by an m.room.message event. URI always

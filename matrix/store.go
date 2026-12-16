@@ -121,7 +121,11 @@ func (s *Store) Snapshot() State {
 		// copy would still alias the live store behind the snapshot.
 		r.Typing = append([]string(nil), r.Typing...)
 		r.PinnedEvents = append([]string(nil), r.PinnedEvents...)
+		r.AltAliases = append([]string(nil), r.AltAliases...)
+		r.SpaceParents = append([]string(nil), r.SpaceParents...)
+		r.SpaceChildren = append([]string(nil), r.SpaceChildren...)
 		r.DisplayName = cloneNames(r.DisplayName)
+		r.Power = r.Power.clone()
 		out.Rooms[i] = r
 		set := make(map[string]bool, len(r.PinnedEvents))
 		for _, evID := range r.PinnedEvents {
@@ -200,7 +204,7 @@ func (s *Store) room(id string) *Room {
 	}
 	s.rooms = append(s.rooms, Room{
 		ID: id, Name: fallbackRoomName(id), Direct: s.directRooms[id],
-		DisplayName: map[string]string{},
+		DisplayName: map[string]string{}, Power: DefaultPowerLevels(),
 	})
 	return &s.rooms[len(s.rooms)-1]
 }
@@ -387,6 +391,35 @@ func (s *Store) applyStateEvent(r *Room, names map[string]string, ev Event) {
 			}
 		}
 		r.PinnedEvents = ids
+	case "m.room.power_levels":
+		raw, err := json.Marshal(ev.Content)
+		if err == nil {
+			r.Power = parsePowerLevels(raw)
+		}
+	case "m.room.join_rules":
+		r.JoinRule = ev.stringField("join_rule")
+	case "m.room.history_visibility":
+		r.HistoryVisibility = ev.stringField("history_visibility")
+	case "m.room.guest_access":
+		r.GuestAccess = ev.stringField("guest_access")
+	case "m.room.canonical_alias":
+		r.CanonicalAlias = ev.stringField("alias")
+		r.AltAliases = stringList(ev.Content["alt_aliases"])
+	case "m.room.create":
+		r.RoomVersion = ev.stringField("room_version")
+		r.Creator = ev.Sender
+		r.IsSpace = ev.stringField("type") == "m.space"
+	case "m.room.tombstone":
+		r.Tombstone = ev.stringField("replacement_room")
+		r.TombstoneBody = ev.stringField("body")
+	case "m.space.parent":
+		if ev.StateKey != nil && *ev.StateKey != "" {
+			r.SpaceParents = appendUnique(r.SpaceParents, *ev.StateKey)
+		}
+	case "m.space.child":
+		if ev.StateKey != nil && *ev.StateKey != "" {
+			r.SpaceChildren = appendUnique(r.SpaceChildren, *ev.StateKey)
+		}
 	case "m.room.member":
 		user := ""
 		if ev.StateKey != nil {
@@ -420,6 +453,26 @@ func (s *Store) applyStateEvent(r *Room, names map[string]string, ev Event) {
 		}
 		r.Members = len(set)
 	}
+}
+
+func stringList(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func appendUnique(list []string, value string) []string {
+	for _, v := range list {
+		if v == value {
+			return list
+		}
+	}
+	return append(list, value)
 }
 
 // appendEvent converts one timeline event into a Message and updates the
@@ -523,6 +576,32 @@ func eventMessage(ev Event, names map[string]string, self string) (Message, bool
 		m.Body = SenderLabel(ev.Sender, names) + " 更新了房间头像"
 	case "m.room.encryption":
 		m.Body = SenderLabel(ev.Sender, names) + " 开启了端到端加密"
+	case "m.room.power_levels":
+		m.Body = SenderLabel(ev.Sender, names) + " 更新了房间权限设置"
+	case "m.room.join_rules":
+		m.Body = SenderLabel(ev.Sender, names) + " 将加入方式改为 " + joinRuleLabel(ev.stringField("join_rule"))
+	case "m.room.history_visibility":
+		m.Body = SenderLabel(ev.Sender, names) + " 更新了历史消息可见范围"
+	case "m.room.guest_access":
+		m.Body = SenderLabel(ev.Sender, names) + " 更新了访客访问设置"
+	case "m.room.canonical_alias":
+		alias := ev.stringField("alias")
+		if alias == "" {
+			m.Body = SenderLabel(ev.Sender, names) + " 移除了房间主别名"
+		} else {
+			m.Body = SenderLabel(ev.Sender, names) + " 将房间主别名设为 " + alias
+		}
+	case "m.room.tombstone":
+		body := ev.stringField("body")
+		if body == "" {
+			body = "此房间已被升级，请前往新房间"
+		}
+		m.Body = "[房间升级] " + body
+	case "m.space.parent", "m.space.child":
+		if ev.StateKey == nil {
+			return m, false
+		}
+		m.Body = SenderLabel(ev.Sender, names) + " 更新了空间层级"
 	default:
 		return m, false
 	}
@@ -530,6 +609,21 @@ func eventMessage(ev Event, names map[string]string, self string) (Message, bool
 		return m, false
 	}
 	return m, true
+}
+
+func joinRuleLabel(rule string) string {
+	switch rule {
+	case "public":
+		return "公开加入"
+	case "invite":
+		return "仅邀请"
+	case "knock":
+		return "申请加入"
+	case "restricted":
+		return "受限（空间成员）"
+	default:
+		return rule
+	}
 }
 
 func mediaLabel(kind, label string) string {

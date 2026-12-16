@@ -1,7 +1,11 @@
 package panel
 
 import (
+	"fmt"
+
 	uimath "github.com/kasuganosora/ui/math"
+
+	"matrix-client/matrix"
 )
 
 const detailRowH = 42
@@ -50,6 +54,18 @@ func (c *Controller) drawDetail(p *painter, b uimath.Rect) {
 	if r.Unread > 0 {
 		c.detailInfo(p, b, &y, "未读", itoa(r.Unread)+" 条消息")
 	}
+	// One combined governance row keeps the detail column within the fixed
+	// height; the settings sheet carries the full breakdown. EffectivePower
+	// matches the permission checks in Session: room v12+ homeservers may omit
+	// the creator from power_levels.users while still authorizing them at 100.
+	governance := fmt.Sprintf("权限 %d · %s", r.EffectivePower(c.govUserID()), joinRuleText(r.JoinRule))
+	if r.IsSpace {
+		governance = "空间 · " + governance
+	}
+	if r.Tombstone != "" {
+		governance = "已升级 · " + governance
+	}
+	c.detailInfo(p, b, &y, "房间治理", governance)
 	y += 10
 	p.rect(uimath.NewRect(b.X+16, y, b.Width-32, 1), light.line, 0, zFill)
 	y += 12
@@ -102,6 +118,25 @@ func (c *Controller) openTool(key string) {
 	}
 }
 
+// detailInfoRows is the number of detailInfo rows above the action divider.
+// drawDetail, clickDetail and the interaction test all derive hit regions
+// from it, so they cannot drift apart when a field is added.
+func detailInfoRows(r matrix.Room) int {
+	rows := 1 // members
+	if r.Topic != "" {
+		rows++
+	}
+	rows++ // type
+	if r.Encrypted {
+		rows++
+	}
+	if r.Unread > 0 {
+		rows++
+	}
+	rows++ // governance
+	return rows
+}
+
 func (c *Controller) detailInfo(p *painter, b uimath.Rect, y *float32, key, value string) {
 	p.text(key, b.X+20, *y, 11, 0, light.muted, zText)
 	p.text(p.truncate(value, 12, b.Width-40), b.X+20, *y+18, 12, b.Width-40, light.text, zText)
@@ -149,19 +184,9 @@ func (c *Controller) clickDetail(x, y float32) {
 	// Geometry mirrors drawDetail; keeping the hit regions here avoids a
 	// whole widget tree for three static actions.
 	y0 := b.Y + 206 + 14
-	rows := 1
-	if r.Topic != "" {
-		rows++
-	}
-	rows++ // type
-	if r.Encrypted {
-		rows++
-	}
-	if r.Unread > 0 {
-		rows++
-	}
+	rows := detailInfoRows(r)
 	if r.Invited {
-		rows++ // status line
+		rows++ // status line drawn above the invite buttons
 	}
 	actionY := y0 + float32(rows)*52 + 10 + 12
 	rel := y - actionY

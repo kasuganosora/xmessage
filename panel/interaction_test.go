@@ -108,17 +108,7 @@ func TestDetailActionHitRegions(t *testing.T) {
 	relayout := func() { ctl.Layout(e.tree, root, float32(e.width), float32(e.height)) }
 
 	room := findRoom(t, ctl)
-	rows := 1
-	if room.Topic != "" {
-		rows++
-	}
-	rows++
-	if room.Encrypted {
-		rows++
-	}
-	if room.Unread > 0 {
-		rows++
-	}
+	rows := detailInfoRows(room)
 	actionY := 206 + 14 + float32(rows)*52 + 10 + 12
 	x := ctl.width - ctl.frame.rightW/2
 

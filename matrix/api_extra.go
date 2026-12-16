@@ -148,13 +148,15 @@ func (c *Client) PublicRoomsPaged(ctx context.Context, server, search, since str
 // SetDisplayName / SetAvatarURL / SetPresence write the local user's own
 // profile. The server restricts these to the authenticated user.
 func (c *Client) SetDisplayName(ctx context.Context, userID, name string) error {
-	return c.do(ctx, http.MethodPut, apiPrefix+"/profile/"+url.PathEscape(userID)+"/displayname",
-		map[string]any{"displayname": name}, nil)
+	return c.doWithRateLimit(ctx, http.MethodPut,
+		apiPrefix+"/profile/"+url.PathEscape(userID)+"/displayname",
+		map[string]any{"displayname": name}, nil, maxSendRetries)
 }
 
 func (c *Client) SetAvatarURL(ctx context.Context, userID, uri string) error {
-	return c.do(ctx, http.MethodPut, apiPrefix+"/profile/"+url.PathEscape(userID)+"/avatar_url",
-		map[string]any{"avatar_url": uri}, nil)
+	return c.doWithRateLimit(ctx, http.MethodPut,
+		apiPrefix+"/profile/"+url.PathEscape(userID)+"/avatar_url",
+		map[string]any{"avatar_url": uri}, nil, maxSendRetries)
 }
 
 func (c *Client) SetPresence(ctx context.Context, userID, presence, status string) error {
@@ -162,7 +164,8 @@ func (c *Client) SetPresence(ctx context.Context, userID, presence, status strin
 	if status != "" {
 		body["status_msg"] = status
 	}
-	return c.do(ctx, http.MethodPut, apiPrefix+"/presence/"+url.PathEscape(userID)+"/status", body, nil)
+	return c.doWithRateLimit(ctx, http.MethodPut,
+		apiPrefix+"/presence/"+url.PathEscape(userID)+"/status", body, nil, maxSendRetries)
 }
 
 // GetRoomState reads one state event's content.
