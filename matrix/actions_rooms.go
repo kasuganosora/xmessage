@@ -196,6 +196,28 @@ func (s *Session) SetJoinRule(ctx context.Context, roomID, rule string) error {
 	})
 }
 
+// SetJoinRuleAllowed writes a restricted join rule with an explicit list of
+// spaces whose members may join. Changing the rule to a non-restricted value
+// must drop the list, otherwise the server keeps stale allowed entries.
+func (s *Session) SetJoinRuleAllowed(ctx context.Context, roomID, rule string, allowed []string) error {
+	if rule != "restricted" && rule != "knock_restricted" {
+		allowed = nil
+	}
+	if (rule == "restricted" || rule == "knock_restricted") && len(allowed) == 0 {
+		return fmt.Errorf("受限加入方式至少需要一个允许的空间")
+	}
+	return s.WriteRoomState(ctx, roomID, "m.room.join_rules", func() error {
+		return s.Client.SetJoinRulesAllowed(ctx, roomID, rule, allowed)
+	})
+}
+
+func (s *Session) JoinRules(ctx context.Context, roomID string) (string, []string, error) {
+	if err := s.requireClient(); err != nil {
+		return "", nil, err
+	}
+	return s.Client.JoinRules(ctx, roomID)
+}
+
 func (s *Session) SetHistoryVisibility(ctx context.Context, roomID, visibility string) error {
 	return s.WriteRoomState(ctx, roomID, "m.room.history_visibility", func() error {
 		return s.Client.SetHistoryVisibility(ctx, roomID, visibility)

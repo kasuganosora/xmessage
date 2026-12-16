@@ -26,6 +26,10 @@ const (
 	// ovList is a generic paged result sheet (members, pins, edit history,
 	// invitations, user directory, public room directory).
 	ovList
+	ovSettings
+	ovLogin
+	ovVerify
+	ovThread
 )
 
 // overlayRowsPerPage keeps long result lists reachable: the sheet has a
@@ -70,6 +74,10 @@ func (c *Controller) overlayBounds(w, h float32) uimath.Rect {
 		return uimath.NewRect((w-760)/2, (h-620)/2, 760, 620)
 	case ovCompose:
 		return uimath.NewRect((w-560)/2, (h-300)/2, 560, 300)
+	case ovLogin:
+		return uimath.NewRect((w-480)/2, (h-520)/2, 480, 520)
+	case ovThread:
+		return uimath.NewRect((w-620)/2, (h-560)/2, 620, 560)
 	default:
 		return uimath.NewRect((w-modalW)/2, (h-modalH)/2, modalW, modalH)
 	}
@@ -77,25 +85,48 @@ func (c *Controller) overlayBounds(w, h float32) uimath.Rect {
 
 func (c *Controller) placeOverlay(w, h float32) {
 	b := c.overlayBounds(w, h)
+	// Login has its own inputs; all other sheets must hide them so they do
+	// not paint over the dim layer (native widgets ignore our z-order).
+	hideLogin := func() {
+		for _, inp := range c.loginInputs() {
+			c.set(inp, 0, 0, 0, 0)
+		}
+	}
 	if c.ovKind == ovNone {
 		c.set(c.overlay, 0, 0, 0, 0)
 		c.set(c.modalInput, 0, 0, 0, 0)
 		c.set(c.modalArea, 0, 0, 0, 0)
+		hideLogin()
 		return
 	}
 	// The surface spans the whole window so clicks on the dim layer can
 	// dismiss the sheet; the panel itself is drawn at overlayBounds().
 	c.set(c.overlay, 0, 0, w, h)
 	switch c.ovKind {
-	case ovSearch, ovRooms, ovAccounts, ovCrypto, ovList:
+	case ovSearch, ovRooms, ovAccounts, ovCrypto, ovList, ovVerify:
 		c.set(c.modalInput, b.X+20, b.Y+52, b.Width-40, 34)
 		c.set(c.modalArea, 0, 0, 0, 0)
+		hideLogin()
+	case ovSettings:
+		c.set(c.modalInput, 0, 0, 0, 0)
+		c.set(c.modalArea, 0, 0, 0, 0)
+		hideLogin()
+	case ovLogin:
+		c.set(c.modalInput, 0, 0, 0, 0)
+		c.set(c.modalArea, 0, 0, 0, 0)
+		c.placeLogin(b)
+	case ovThread:
+		c.set(c.modalInput, b.X+20, b.Y+b.Height-60, b.Width-150, 34)
+		c.set(c.modalArea, 0, 0, 0, 0)
+		hideLogin()
 	case ovCompose:
 		c.set(c.modalInput, 0, 0, 0, 0)
 		c.set(c.modalArea, b.X+20, b.Y+56, b.Width-40, b.Height-140)
+		hideLogin()
 	default:
 		c.set(c.modalInput, 0, 0, 0, 0)
 		c.set(c.modalArea, 0, 0, 0, 0)
+		hideLogin()
 	}
 }
 
@@ -112,6 +143,10 @@ func (c *Controller) openOverlay(kind int, title string) {
 }
 
 func (c *Controller) closeOverlay() {
+	if c.ovKind == ovThread {
+		c.modalInput.SetPlaceholder("输入…")
+		c.modalInput.SetValue("")
+	}
 	c.ovKind = ovNone
 	c.ovRows = nil
 	c.ovPage = 0
@@ -152,6 +187,15 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 	p.text("×", close.X+9, close.Y+4, 16, 0, light.secondary, zText)
 
 	switch c.ovKind {
+	case ovLogin:
+		c.drawLogin(p, b)
+		return
+	case ovVerify:
+		c.drawVerification(p, b)
+		return
+	case ovThread:
+		c.drawThread(p, b)
+		return
 	case ovViewer:
 		c.drawViewer(p, b)
 		return
@@ -186,6 +230,8 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 		hint = "输入关键词搜索已缓存的消息；点击结果跳转到会话"
 	case ovRooms:
 		hint = "输入框用于房间名 / 房间 ID / 用户 ID / 关键词"
+	case ovSettings:
+		hint = "点击开关立即生效；需要重启的项目会标注"
 	}
 	if c.overlayPages() > 1 {
 		hint = "第 " + itoa(c.ovPage+1) + "/" + itoa(c.overlayPages()) + " 页"
@@ -210,7 +256,7 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 }
 
 func (c *Controller) overlayPages() int {
-	if c.ovKind == ovMenu || c.ovKind == ovCompose || c.ovKind == ovViewer {
+	if c.ovKind == ovMenu || c.ovKind == ovCompose || c.ovKind == ovViewer || c.ovKind == ovThread {
 		return 1
 	}
 	return (len(c.ovRows) + overlayRowsPerPage - 1) / overlayRowsPerPage
@@ -290,9 +336,19 @@ func (c *Controller) clickOverlay(x, y float32) {
 	}
 	b := c.overlayBounds(c.width, c.height)
 	close := c.overlayCloseRect()
-	if inRect(x, y, close) {
+	if inRect(x, y, close) && c.ovKind != ovLogin {
 		c.closeOverlay()
 		return
+	}
+	if c.ovKind == ovLogin {
+		if c.clickLogin(x, y, b) {
+			return
+		}
+	}
+	if c.ovKind == ovVerify {
+		if c.clickVerification(x, y, b) {
+			return
+		}
 	}
 	if c.ovKind == ovCompose {
 		for i := range []string{"取消", "发送"} {
@@ -308,6 +364,9 @@ func (c *Controller) clickOverlay(x, y float32) {
 	}
 	if c.ovKind == ovViewer && inRect(x, y, c.overlayButtonRect(b, 1)) {
 		c.downloadAttachment(c.viewerMsg)
+		return
+	}
+	if c.ovKind == ovThread && c.clickThread(x, y, b) {
 		return
 	}
 	if c.overlayPages() > 1 {

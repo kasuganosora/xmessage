@@ -131,8 +131,50 @@ func (c *Client) SetPowerLevels(ctx context.Context, roomID string, pl PowerLeve
 }
 
 func (c *Client) SetJoinRules(ctx context.Context, roomID, rule string) error {
-	_, err := c.SendState(ctx, roomID, "m.room.join_rules", "", map[string]any{"join_rule": rule})
+	return c.SetJoinRulesAllowed(ctx, roomID, rule, nil)
+}
+
+// SetJoinRulesAllowed writes the join rule together with the `allowed` list
+// required by restricted / knock_restricted rooms. Each entry is an object
+// with a room_id; sending a bare string list is rejected by the server.
+func (c *Client) SetJoinRulesAllowed(ctx context.Context, roomID, rule string, allowed []string) error {
+	content := map[string]any{"join_rule": rule}
+	if len(allowed) > 0 {
+		list := make([]map[string]any, 0, len(allowed))
+		for _, id := range allowed {
+			if id != "" {
+				list = append(list, map[string]any{"room_id": id})
+			}
+		}
+		content["allowed"] = list
+	}
+	_, err := c.SendState(ctx, roomID, "m.room.join_rules", "", content)
 	return err
+}
+
+// JoinRules reads the current join rule and its restricted-space allowlist.
+func (c *Client) JoinRules(ctx context.Context, roomID string) (string, []string, error) {
+	raw, err := c.GetRoomState(ctx, roomID, "m.room.join_rules", "")
+	if err != nil {
+		return "", nil, err
+	}
+	var out struct {
+		Rule    string            `json:"join_rule"`
+		Allowed []json.RawMessage `json:"allowed"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", nil, err
+	}
+	ids := make([]string, 0, len(out.Allowed))
+	for _, entry := range out.Allowed {
+		var a struct {
+			RoomID string `json:"room_id"`
+		}
+		if json.Unmarshal(entry, &a) == nil && a.RoomID != "" {
+			ids = append(ids, a.RoomID)
+		}
+	}
+	return out.Rule, ids, nil
 }
 
 func (c *Client) SetHistoryVisibility(ctx context.Context, roomID, visibility string) error {

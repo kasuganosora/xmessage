@@ -3,12 +3,18 @@ package matrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 )
+
+// /relations was stabilised in Matrix 1.10 under the v1 prefix. Older
+// servers only expose the v3 unstable path (MSC2675); newer ones (Synapse
+// 1.167, for one) reject the v3 path with M_UNRECOGNIZED.
+const relationsPrefix = "/_matrix/client/v1"
 
 // Second wave of Client-Server endpoints: invitation handling, moderation,
 // event lookup, relation aggregation and writable profile/room state.
@@ -76,8 +82,8 @@ func (c *Client) Context(ctx context.Context, roomID, eventID string, limit int)
 	return &out, nil
 }
 
-// RelationsPage is one page of /relations (MSC2675). m.replace gives the
-// edit history of a message, m.annotation its reactions.
+// RelationsPage is one page of /relations. m.replace gives the edit history
+// of a message, m.annotation its reactions, m.thread the replies to a root.
 type RelationsPage struct {
 	Chunk     []Event `json:"chunk"`
 	NextBatch string  `json:"next_batch"`
@@ -98,15 +104,27 @@ func (c *Client) Relations(ctx context.Context, roomID, eventID, relType, from, 
 	if to != "" {
 		q.Set("to", to)
 	}
-	path := roomPath(roomID) + "/relations/" + url.PathEscape(eventID)
+	// roomPath() carries the v3 prefix; rebuild the same suffix on v1.
+	suffix := strings.TrimPrefix(roomPath(roomID), apiPrefix) +
+		"/relations/" + url.PathEscape(eventID)
 	if relType != "" {
-		path += "/" + url.PathEscape(relType)
+		suffix += "/" + url.PathEscape(relType)
 	}
+	suffix += "?" + q.Encode()
 	var out RelationsPage
-	if err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, &out); err != nil {
+	err := c.do(ctx, http.MethodGet, relationsPrefix+suffix, nil, &out)
+	if err != nil && isUnrecognized(err) {
+		err = c.do(ctx, http.MethodGet, apiPrefix+suffix, nil, &out)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func isUnrecognized(err error) bool {
+	var m *MatrixError
+	return errors.As(err, &m) && m.Code == "M_UNRECOGNIZED"
 }
 
 // PublicRoomsPage is a pageable public room directory result.

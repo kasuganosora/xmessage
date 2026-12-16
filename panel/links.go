@@ -35,6 +35,20 @@ func linkSegments(line string) []linkSegment {
 	return out
 }
 
+// richRunsFromLinks is the fallback for a line whose styled runs were not
+// built by wrapStyled (for example a test-constructed convBlock).
+func richRunsFromLinks(line string) []styledRun {
+	out := make([]styledRun, 0, 3)
+	for _, seg := range linkSegments(line) {
+		st := stylePlain
+		if seg.URL != "" {
+			st = styleLink
+		}
+		out = append(out, styledRun{Text: seg.Text, Style: st, URL: seg.URL})
+	}
+	return out
+}
+
 // hitLink mirrors drawBubble's text geometry: it walks the same blocks, the
 // same quote offset and the same line segments to find the URL under (x,y).
 func (c *Controller) hitLink(x, y float32) string {
@@ -58,13 +72,20 @@ func (c *Controller) hitLink(x, y float32) string {
 				quoteH = float32(len(blk.quote))*p.lineHeight(10) + 8
 			}
 			lh := p.lineHeight(msgFontSize)
-			for li, line := range blk.lines {
+			for li := range blk.lines {
 				ly := by + 7 + quoteH + float32(li)*lh
 				if y < ly || y > ly+lh {
 					continue
 				}
 				lx := bx + 11
-				for _, seg := range linkSegments(line) {
+				segs := linkSegments(blk.lines[li])
+				if li < len(blk.runs) && len(blk.runs[li]) > 0 {
+					segs = make([]linkSegment, 0, len(blk.runs[li]))
+					for _, run := range blk.runs[li] {
+						segs = append(segs, linkSegment{Text: run.Text, URL: run.URL})
+					}
+				}
+				for _, seg := range segs {
 					w := p.measure(seg.Text, msgFontSize)
 					if seg.URL != "" && x >= lx && x <= lx+w {
 						return seg.URL

@@ -16,13 +16,19 @@ type palette struct {
 	line, hover, selected              uimath.Color
 	text, secondary, muted             uimath.Color
 	accent, accentText, online         uimath.Color
+	accentHover, accentActive          uimath.Color
 	bubbleIn, bubbleOut, bubbleOutText uimath.Color
 	badge, badgeMuted, badgeText       uimath.Color
 	composer, composerBorder, dateChip uimath.Color
 	divider                            uimath.Color
 }
 
-var light = palette{
+// light is the *active* palette; setPalette swaps it at runtime so every
+// surface keeps reading the same variable without threading a theme pointer
+// through the drawing code. Defaults to light so headless frames stay stable.
+var lightPalette = palette{
+	accentHover:    uimath.ColorHex("#2B7FD6"),
+	accentActive:   uimath.ColorHex("#276FBA"),
 	page:           uimath.ColorHex("#FFFFFF"),
 	sidebar:        uimath.ColorHex("#FFFFFF"),
 	chat:           uimath.ColorHex("#EEF2F6"),
@@ -48,6 +54,44 @@ var light = palette{
 	divider:        uimath.ColorHex("#E7EAED"),
 }
 
+var darkPalette = palette{
+	page:           uimath.ColorHex("#1E242B"),
+	sidebar:        uimath.ColorHex("#212932"),
+	chat:           uimath.ColorHex("#172028"),
+	detail:         uimath.ColorHex("#212932"),
+	line:           uimath.ColorHex("#333D48"),
+	hover:          uimath.ColorHex("#2C3742"),
+	selected:       uimath.ColorHex("#3390EC"),
+	text:           uimath.ColorHex("#EDF1F5"),
+	secondary:      uimath.ColorHex("#A5B0BC"),
+	muted:          uimath.ColorHex("#7B8794"),
+	accent:         uimath.ColorHex("#3390EC"),
+	accentText:     uimath.ColorHex("#FFFFFF"),
+	accentHover:    uimath.ColorHex("#2B7FD6"),
+	accentActive:   uimath.ColorHex("#276FBA"),
+	online:         uimath.ColorHex("#4CC38A"),
+	bubbleIn:       uimath.ColorHex("#2C3742"),
+	bubbleOut:      uimath.ColorHex("#3390EC"),
+	bubbleOutText:  uimath.ColorHex("#FFFFFF"),
+	badge:          uimath.ColorHex("#3390EC"),
+	badgeMuted:     uimath.ColorHex("#4C5763"),
+	badgeText:      uimath.ColorHex("#FFFFFF"),
+	composer:       uimath.ColorHex("#212932"),
+	composerBorder: uimath.ColorHex("#39434F"),
+	dateChip:       uimath.ColorHex("#9AA4AE"),
+	divider:        uimath.ColorHex("#333D48"),
+}
+
+var light = lightPalette
+
+func setPalette(name string) {
+	if name == "dark" {
+		light = darkPalette
+		return
+	}
+	light = lightPalette
+}
+
 var avatarColors = []uimath.Color{
 	uimath.ColorHex("#3390EC"), uimath.ColorHex("#E17076"),
 	uimath.ColorHex("#58B957"), uimath.ColorHex("#F0A634"),
@@ -71,14 +115,18 @@ func applyTheme(cfg *widget.Config) {
 	cfg.TextSecondaryColor = light.secondary
 	cfg.BorderColor = light.line
 	cfg.PrimaryColor = light.accent
-	cfg.HoverColor = uimath.ColorHex("#2B7FD6")
-	cfg.ActiveColor = uimath.ColorHex("#276FBA")
+	cfg.HoverColor = light.accentHover
+	cfg.ActiveColor = light.accentActive
 	cfg.FocusBorderColor = light.accent
 	cfg.ErrorColor = uimath.ColorHex("#E17076")
 	cfg.SuccessColor = light.online
 	cfg.DisabledColor = light.muted
 	cfg.MaskColor = uimath.RGBA(0, 0, 0, 0.35)
 }
+
+// labelNow is the clock behind relative time labels. Visual tests pin it so
+// golden screenshots stay byte-identical across runs and across days.
+var labelNow = time.Now
 
 func clockTime(ts int64) string {
 	if ts <= 0 {
@@ -92,7 +140,7 @@ func listTime(ts int64) string {
 		return ""
 	}
 	t := time.UnixMilli(ts).Local()
-	now := time.Now()
+	now := labelNow()
 	if t.YearDay() == now.YearDay() && t.Year() == now.Year() {
 		return t.Format("15:04")
 	}
@@ -104,7 +152,7 @@ func listTime(ts int64) string {
 
 func dateLabel(ts int64) string {
 	t := time.UnixMilli(ts).Local()
-	now := time.Now()
+	now := labelNow()
 	if sameDay(t, now) {
 		return "今天"
 	}

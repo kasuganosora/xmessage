@@ -9,8 +9,12 @@ build:
 run:
 	$(GO) run -tags $(TAGS) .
 
+# Keep windowed tests in their own process: AppKit needs NSWindow on the
+# main thread, so mixing them with state tests in one test binary is flaky.
 test:
-	$(GO) test -tags $(TAGS) ./...
+	$(GO) test -tags $(TAGS) ./matrix . -count=1
+	$(GO) test -tags $(TAGS) ./panel -run 'Test[^V]' -count=1
+	$(GO) test -tags $(TAGS) ./panel -run TestVisual -count=1
 
 # AppKit requires NSWindow on the OS main thread. Under the race detector the
 # windowed visual tests can land on another thread, so they run without -race

@@ -81,9 +81,14 @@ func (c *Controller) sendAttachment(path string) {
 	}
 	c.chatOff = 0
 	c.showToast("正在发送附件…")
+	ctx, cancel := c.beginUpload(path)
 	go func() {
-		if err := c.session.SendAttachment(c.ctx, room, path); err != nil {
+		defer c.finishUpload(cancel)
+		err := c.session.SendAttachmentWithProgress(ctx, room, path, c.updateUpload)
+		if err != nil {
 			c.showToast("发送失败：" + err.Error())
+		} else {
+			c.showToast("附件已发送")
 		}
 	}()
 }

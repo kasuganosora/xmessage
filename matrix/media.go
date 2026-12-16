@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,6 +47,39 @@ func ParseMXC(uri string) (serverName, mediaID string, err error) {
 // filename only travels as a query parameter; the content type is the raw
 // POST content type required by the media spec.
 func (c *Client) Upload(ctx context.Context, filename, contentType string, data []byte) (string, error) {
+	return c.UploadWithProgress(ctx, filename, contentType, data, nil)
+}
+
+// progressReader reports bytes actually consumed by the HTTP transport. The
+// callback runs on the upload goroutine, so callers must only update state
+// they own (never the widget tree directly).
+type progressReader struct {
+	r    io.Reader
+	fn   func(sent, total int64)
+	sent int64
+	cap  int64
+}
+
+// Len is the unread byte count, matching bytes.Reader's convention. doBytes
+// uses it to set an explicit Content-Length instead of chunked encoding.
+func (p *progressReader) Len() int {
+	return int(p.cap - p.sent)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.sent += int64(n)
+		if p.fn != nil {
+			p.fn(p.sent, p.cap)
+		}
+	}
+	return n, err
+}
+
+// UploadWithProgress streams the same POST as Upload while reporting progress.
+func (c *Client) UploadWithProgress(ctx context.Context, filename, contentType string,
+	data []byte, onProgress func(sent, total int64)) (string, error) {
 	if len(data) == 0 {
 		return "", fmt.Errorf("不能上传空文件")
 	}
@@ -63,7 +97,8 @@ func (c *Client) Upload(ctx context.Context, filename, contentType string, data 
 	if enc := q.Encode(); enc != "" {
 		path += "?" + enc
 	}
-	raw, _, err := c.doBytes(ctx, http.MethodPost, path, contentType, bytes.NewReader(data), maxJSONBytes)
+	reader := io.Reader(&progressReader{r: bytes.NewReader(data), fn: onProgress, cap: int64(len(data))})
+	raw, _, err := c.doBytes(ctx, http.MethodPost, path, contentType, reader, maxJSONBytes)
 	if err != nil {
 		return "", err
 	}

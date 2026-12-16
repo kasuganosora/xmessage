@@ -20,8 +20,19 @@ func (c *Controller) extraAction(key string) {
 	switch {
 	case strings.HasPrefix(key, "gov:"):
 		c.governanceAction(strings.TrimPrefix(key, "gov:"))
+	case strings.HasPrefix(key, "set:"):
+		c.extraSettingsAction(key)
+	case strings.HasPrefix(key, "loginacct:"):
+		c.switchLoginAccount(strings.TrimPrefix(key, "loginacct:"))
+	case strings.HasPrefix(key, "verify:"):
+		c.openVerificationFor(strings.TrimPrefix(key, "verify:"))
+	case strings.HasPrefix(key, "push:"):
+		c.pushRuleAction(strings.TrimPrefix(key, "push:"))
+	case key == "tool:settings":
+		c.openOverlay(ovSettings, "设置")
 	case strings.HasPrefix(key, "page:public|"):
-		c.showPublicRooms("", strings.TrimPrefix(key, "page:public|"))
+		server, since := parseDirectoryPage(strings.TrimPrefix(key, "page:public|"))
+		c.showPublicRooms("", since, server)
 	case strings.HasPrefix(key, "user:"):
 		c.openUserProfile(strings.TrimPrefix(key, "user:"))
 	case strings.HasPrefix(key, "dm:"):
@@ -169,6 +180,8 @@ func (c *Controller) extraMessageAction(action string, m matrix.Message) {
 		}, "置顶状态已更新")
 	case "history":
 		c.showEditHistory(room, id)
+	case "readby":
+		c.showReadBy(m)
 	case "context":
 		c.closeOverlay()
 		c.jumpToMessage(room, id)
@@ -288,8 +301,9 @@ func (c *Controller) openUserProfile(userID string) {
 			sub = append(sub, "有头像")
 		}
 		rows := []overlayRow{
-			{Key: "dm:" + userID, Label: "发起私聊", Sub: "创建或直接进入 DM"},
+			{Key: "dm:" + userID, Label: "发起私聊", Sub: "进入现有 DM 或新建私聊（写 m.direct）"},
 			{Key: "list:copy|" + userID, Label: "复制用户 ID"},
+			{Key: "verify:" + userID, Label: "交互式验证此用户", Sub: "SAS / emoji 比对设备密钥"},
 		}
 		if _, ok := c.SelectedRoom(); ok && !c.demo {
 			rows = append(rows,
@@ -307,6 +321,19 @@ func (c *Controller) openUserProfile(userID string) {
 func (c *Controller) startDM(userID string) {
 	if c.session == nil {
 		return
+	}
+	// m.direct is the persistent marker for 1:1 rooms. Reuse the existing
+	// conversation instead of creating a new empty room on every click.
+	for _, r := range c.store.Snapshot().Rooms {
+		if !r.Direct {
+			continue
+		}
+		if _, ok := r.DisplayName[userID]; ok {
+			c.closeOverlay()
+			c.selectRoom(r.ID)
+			c.showToast("已切换到现有私聊")
+			return
+		}
 	}
 	c.closeOverlay()
 	go func() {
@@ -342,6 +369,29 @@ func (c *Controller) showPinnedList(room string) {
 	}()
 }
 
+// showReadBy lists the users whose m.read receipt points at one message.
+// Each row opens the existing user profile sheet, so presence, DM and
+// verification actions stay in one place.
+func (c *Controller) showReadBy(m matrix.Message) {
+	if len(m.ReadBy) == 0 {
+		c.showToast("这条消息还没有其它人的已读回执")
+		return
+	}
+	room, _ := c.SelectedRoom()
+	names := room.DisplayName
+	rows := make([]overlayRow, 0, len(m.ReadBy))
+	for _, userID := range m.ReadBy {
+		label := names[userID]
+		if label == "" {
+			label = matrix.SenderLabel(userID, nil)
+		}
+		rows = append(rows, overlayRow{
+			Key: "user:" + userID, Label: label, Sub: userID + " · 点击查看资料",
+		})
+	}
+	c.openList("已读成员 · "+itoa(len(rows)), rows)
+}
+
 func (c *Controller) showEditHistory(room, eventID string) {
 	c.openList("编辑历史", []overlayRow{{Key: "hint", Label: "正在读取历史版本…"}})
 	go func() {
@@ -353,10 +403,14 @@ func (c *Controller) showEditHistory(room, eventID string) {
 		rows := make([]overlayRow, 0, len(bodies))
 		for i, body := range bodies {
 			label := strings.ReplaceAll(body, "\n", " ")
+			sub := "原始版本 · 点击复制"
+			if i > 0 {
+				sub = diffSummary(bodies[i-1], body) + " · 点击复制"
+			}
 			rows = append(rows, overlayRow{
 				Key:   "list:copy|" + body,
 				Label: "版本 " + itoa(i+1) + "：" + label,
-				Sub:   "点击复制该版本",
+				Sub:   sub,
 			})
 		}
 		if len(rows) == 0 {
@@ -366,9 +420,35 @@ func (c *Controller) showEditHistory(room, eventID string) {
 	}()
 }
 
-func (c *Controller) showPublicRooms(search, since string) {
+// parseDirectoryInput accepts "server=example.org chat" so the public room
+// directory can be filtered by both remote server and keyword from the same
+// single-line input used by the rest of the sheets.
+func parseDirectoryInput(input string) (server, search string) {
+	fields := strings.Fields(input)
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if strings.HasPrefix(f, "server=") {
+			server = strings.TrimPrefix(f, "server=")
+			continue
+		}
+		out = append(out, f)
+	}
+	return server, strings.Join(out, " ")
+}
+
+// parseDirectoryPage splits the paging token carried by a row key. A since
+// token can contain almost any character, so the server is kept first with
+// an explicit separator.
+func parseDirectoryPage(key string) (server, since string) {
+	if i := strings.IndexByte(key, '|'); i >= 0 {
+		return key[:i], key[i+1:]
+	}
+	return "", key
+}
+
+func (c *Controller) showPublicRooms(search, since, server string) {
 	go func() {
-		page, err := c.session.PublicRoomsPaged(c.ctx, "", search, since, 20)
+		page, err := c.session.PublicRoomsPaged(c.ctx, server, search, since, 20)
 		if err != nil {
 			c.showToast("读取目录失败：" + err.Error())
 			return
@@ -385,7 +465,9 @@ func (c *Controller) showPublicRooms(search, since string) {
 			})
 		}
 		if page.Next != "" {
-			rows = append(rows, overlayRow{Key: "page:public|" + page.Next, Label: "下一页 ›", Sub: "继续浏览公开房间目录"})
+			rows = append(rows, overlayRow{
+				Key:   "page:public|" + server + "|" + page.Next,
+				Label: "下一页 ›", Sub: "继续浏览公开房间目录"})
 		}
 		if len(rows) == 0 {
 			rows = []overlayRow{{Key: "hint", Label: "没有匹配的公开房间"}}

@@ -25,9 +25,11 @@ func (c *Controller) notifyNewMessages(msgs map[string][]matrix.Message) {
 			}
 		}
 	}
-	if latest != nil {
+	if latest != nil && c.settings.Notifications {
 		body := latest.Body
-		if len([]rune(body)) > 60 {
+		if !c.settings.NotifyPreview {
+			body = "有新消息"
+		} else if len([]rune(body)) > 60 {
 			body = string([]rune(body)[:60]) + "…"
 		}
 		notifyDesktop(latest.SenderName, body)

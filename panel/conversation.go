@@ -23,11 +23,13 @@ type convBlock struct {
 	system     bool
 	showAuthor bool
 	lines      []string
+	runs       [][]styledRun
 	bubbleW    float32
 	bubbleH    float32
 	media      bool
 	quote      []string
 	reactions  []string
+	threadN    int
 }
 
 // conversationBlocks is the single source of truth for message geometry:
@@ -62,7 +64,7 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(11) + 10
 			b.h = b.bubbleH + 8
 		default:
-			b.lines = p.wrap(richPlain(*m), msgFontSize, textW)
+			b.lines, b.runs = wrapStyled(p, richDocFor(*m), msgFontSize, textW)
 			if m.ReplyTo != "" {
 				for i := range msgs {
 					if msgs[i].ID == m.ReplyTo {
@@ -73,6 +75,7 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				}
 			}
 			b.reactions = m.ReactionKeys()
+			b.threadN = m.ThreadCount
 			widest := float32(0)
 			for _, line := range b.lines {
 				if w := p.measure(line, msgFontSize); w > widest {
@@ -112,6 +115,9 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				}
 			}
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(msgFontSize) + 12 + 15
+			if b.threadN > 0 {
+				b.bubbleH += 22
+			}
 			if len(b.quote) > 0 {
 				b.bubbleH += float32(len(b.quote))*p.lineHeight(10) + 8
 			}
@@ -180,6 +186,7 @@ func (c *Controller) drawChat(p *painter, b uimath.Rect) {
 		y += blk.h
 	}
 	p.unclip()
+	c.drawUploadProgress(p, b)
 	if toast := c.toastText(); toast != "" {
 		w := p.measure(toast, 12) + 28
 		if w > b.Width-40 {
@@ -260,10 +267,10 @@ func (c *Controller) drawSystem(p *painter, b *convBlock, x, y, width float32) {
 
 func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	m := b.msg
-	bg, fg, meta := light.bubbleIn, light.text, light.muted
+	bg, meta := light.bubbleIn, light.muted
 	bx := x + 16
 	if m.Mine {
-		bg, fg, meta = light.bubbleOut, light.bubbleOutText, uimath.ColorHex("#D9ECFF")
+		bg, meta = light.bubbleOut, uimath.ColorHex("#D9ECFF")
 		bx = x + width - 16 - b.bubbleW
 	}
 	by := y
@@ -297,15 +304,25 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 				quoteBGText(m.Mine), zText)
 		}
 	}
-	for i, line := range b.lines {
+	for i := range b.lines {
 		lx := bx + 11
-		for _, seg := range linkSegments(line) {
-			w := p.measure(seg.Text, msgFontSize)
-			colour := fg
-			if seg.URL != "" {
-				colour = light.accent
+		ly := by + 7 + quoteH + float32(i)*lh
+		runs := b.runs[i]
+		if len(runs) == 0 {
+			runs = []styledRun{{Text: b.lines[i]}}
+			for _, seg := range linkSegments(b.lines[i]) {
+				if seg.URL != "" {
+					runs = richRunsFromLinks(b.lines[i])
+					break
+				}
 			}
-			p.text(seg.Text, lx, by+7+quoteH+float32(i)*lh, msgFontSize, w, colour, zText)
+		}
+		for _, seg := range runs {
+			w := p.measure(seg.Text, msgFontSize)
+			if seg.Style == styleCode {
+				p.rect(uimath.NewRect(lx-2, ly-1, w+4, lh), light.line, 4, zFill)
+			}
+			p.text(seg.Text, lx, ly, msgFontSize, w, styleColor(seg.Style, m.Mine), zText)
 			lx += w
 		}
 	}
@@ -323,6 +340,12 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 			p.text(label, rx+8, by+b.bubbleH+5, 10, w-16, light.accent, zText)
 			rx += w + 4
 		}
+	}
+	if b.threadN > 0 {
+		chip := uimath.NewRect(bx+8, by+b.bubbleH-40, b.bubbleW-16, 18)
+		p.rect(chip, light.line, 6, zFill)
+		p.text("↳ "+itoa(b.threadN)+" 条回复 · 点击查看话题", chip.X+8, chip.Y+3,
+			10, chip.Width-16, light.accent, zText)
 	}
 	if len(m.ReadBy) > 0 {
 		p.text("已读 "+itoa(len(m.ReadBy)), bx+11, metaTop, 10, b.bubbleW-22, meta, zText)
@@ -362,6 +385,10 @@ func (c *Controller) clickChat(x, y float32) {
 	}
 	if link := c.hitLink(x, y); link != "" {
 		openURL(link)
+		return
+	}
+	if root, ok := c.hitThreadChip(x, y); ok {
+		c.openThreadRoom(c.selected, root)
 		return
 	}
 	if m := c.hitBubble(x, y); m != nil && m.Attachment != nil {

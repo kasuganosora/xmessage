@@ -61,6 +61,8 @@ func (c *Controller) settingsRows(r matrix.Room) []overlayRow {
 				joinRuleText(r.JoinRule), nonEmpty(r.RoomVersion, "1"))},
 		{Key: "gov:permissions", Label: "权限与管理员", Sub: "成员等级、各项操作门槛"},
 		{Key: "gov:joinrule", Label: "加入方式", Sub: "当前 " + joinRuleText(r.JoinRule) + " · " + c.govLabel("m.room.join_rules")},
+		{Key: "gov:allowed", Label: "受限空间名单", Sub: "当前 " + itoa(len(r.AllowedSpaces)) + " 个空间可授权加入"},
+		{Key: "gov:spaces", Label: "空间层级批量管理", Sub: "一次添加 / 移除多个父子房间"},
 		{Key: "gov:history", Label: "历史消息可见范围", Sub: "当前 " + historyText(r.HistoryVisibility) + " · " + c.govLabel("m.room.history_visibility")},
 		{Key: "gov:guest", Label: "访客访问", Sub: "当前 " + guestText(r.GuestAccess) + " · " + c.govLabel("m.room.guest_access")},
 		{Key: "gov:directory", Label: "公开目录", Sub: map[bool]string{true: "已发布到公开目录", false: "未发布"}[r.Published]},
@@ -144,6 +146,9 @@ func (c *Controller) governanceAction(rest string) {
 	}
 	input := strings.TrimSpace(c.modalInput.Value())
 	room := c.selected
+	if c.spaceBatchAction(op, value, input) {
+		return
+	}
 	switch op {
 	case "permissions":
 		c.showPowerLevels()
@@ -151,7 +156,12 @@ func (c *Controller) governanceAction(rest string) {
 		c.showChoice("加入方式", "gov:setjoin|", []choice{
 			{"public", "公开加入"}, {"invite", "仅邀请"},
 			{"knock", "申请加入"}, {"restricted", "受限（空间成员）"},
+			{"knock_restricted", "受限且需申请"},
 		})
+	case "allowed":
+		c.showAllowedSpaces()
+	case "spaces":
+		c.showSpaceBatch()
 	case "history":
 		c.showChoice("历史消息可见范围", "gov:sethistory|", []choice{
 			{"world_readable", "任何人"}, {"shared", "加入后可见全部"},
@@ -208,7 +218,56 @@ func (c *Controller) governanceAction(rest string) {
 		c.closeOverlay()
 		c.refresh()
 	case "setjoin":
+		if value == "restricted" || value == "knock_restricted" {
+			r, _ := c.SelectedRoom()
+			if len(r.AllowedSpaces) == 0 {
+				c.showToast("先在「受限空间名单」里添加一个空间")
+				return
+			}
+			allowed := append([]string(nil), r.AllowedSpaces...)
+			c.runGov(func() error {
+				return c.session.SetJoinRuleAllowed(c.ctx, room, value, allowed)
+			}, "加入方式已更新", "")
+			return
+		}
 		c.runGov(func() error { return c.session.SetJoinRule(c.ctx, room, value) }, "加入方式已更新", "")
+	case "allowedadd":
+		if !strings.HasPrefix(input, "!") {
+			c.showToast("先在输入框填空间房间 ID（! 开头）")
+			return
+		}
+		r, _ := c.SelectedRoom()
+		allowed := append([]string(nil), r.AllowedSpaces...)
+		for _, id := range allowed {
+			if id == input {
+				c.showToast("该空间已在名单中")
+				return
+			}
+		}
+		allowed = append(allowed, input)
+		rule := r.JoinRule
+		if rule != "restricted" && rule != "knock_restricted" {
+			rule = "restricted"
+		}
+		finalRule := rule
+		c.writeAllowedSpaces(room, finalRule, allowed, "受限空间已添加")
+	case "alloweddel":
+		r, _ := c.SelectedRoom()
+		out := make([]string, 0, len(r.AllowedSpaces))
+		for _, id := range r.AllowedSpaces {
+			if id != value {
+				out = append(out, id)
+			}
+		}
+		rule := r.JoinRule
+		if len(out) == 0 {
+			// No allowed space means restricted cannot be valid; fall back
+			// to invite instead of sending an invalid state event.
+			rule = "invite"
+		} else if rule != "restricted" && rule != "knock_restricted" {
+			rule = "restricted"
+		}
+		c.writeAllowedSpaces(room, rule, out, "受限空间已移除")
 	case "sethistory":
 		c.runGov(func() error { return c.session.SetHistoryVisibility(c.ctx, room, value) }, "历史可见范围已更新", "")
 	case "setguest":
@@ -301,6 +360,50 @@ func (c *Controller) showChoice(title, prefix string, choices []choice) {
 	}
 	rows = append(rows, overlayRow{Key: "gov:settings", Label: "‹ 返回房间设置"})
 	c.openList(title, rows)
+}
+
+// writeAllowedSpaces writes join_rules and mirrors the result in the local
+// room state so the settings sheet does not show a stale allowlist.
+func (c *Controller) writeAllowedSpaces(room, rule string, ids []string, ok string) {
+	c.runGov(func() error {
+		if err := c.session.SetJoinRuleAllowed(c.ctx, room, rule, ids); err != nil {
+			return err
+		}
+		c.store.SetRoomAllowedSpaces(room, ids)
+		c.store.SetRoomJoinRule(room, rule)
+		return nil
+	}, ok, "")
+}
+
+// showAllowedSpaces reads the authoritative join_rules state; /sync only
+// sends changed state events, so the local copy can be out of date here.
+func (c *Controller) showAllowedSpaces() {
+	if c.session == nil {
+		c.showToast("读取加入规则需要连接 homeserver")
+		return
+	}
+	room := c.selected
+	c.openList("受限空间名单", []overlayRow{{Key: "hint", Label: "正在读取加入规则…"}})
+	go func() {
+		rule, ids, err := c.session.JoinRules(c.ctx, room)
+		if err != nil {
+			c.showToast("读取加入规则失败：" + err.Error())
+			return
+		}
+		c.store.SetRoomAllowedSpaces(room, ids)
+		rows := []overlayRow{
+			{Key: "hint", Label: "加入方式 " + joinRuleText(rule),
+				Sub: "restricted / knock_restricted 需要至少一个空间"},
+			{Key: "gov:allowedadd", Label: "添加空间到名单", Sub: "输入框填空间房间 ID（! 开头）"},
+		}
+		for _, id := range ids {
+			rows = append(rows, overlayRow{
+				Key: "gov:alloweddel|" + id, Label: "移除 " + id, Sub: id,
+			})
+		}
+		rows = append(rows, overlayRow{Key: "gov:settings", Label: "‹ 返回房间设置"})
+		c.openList("受限空间名单", rows)
+	}()
 }
 
 // runGov closes the sheet, runs the write on a goroutine and reports the

@@ -1,65 +1,17 @@
 package panel
 
 import (
-	"html"
-	"strings"
-
 	uimath "github.com/kasuganosora/ui/math"
 	"github.com/kasuganosora/ui/render"
 
 	"matrix-client/matrix"
 )
 
-// richPlain converts the org.matrix.custom.html body into readable plain
-// text. The custom surface has one font and one colour per text run, so
-// formatting is deliberately flattened: tags are dropped, <br> and block
-// ends become newlines, and entities are decoded. The raw body stays as a
-// fallback for clients that do not send formatted_body.
+// richPlain returns the flattened text of a formatted body. The styled
+// counterpart (richDocFor) keeps the same text but also carries per-rune
+// emphasis, so wrapping, drawing and link hit-testing cannot diverge.
 func richPlain(m matrix.Message) string {
-	if m.Format != "org.matrix.custom.html" || m.Formatted == "" {
-		return m.Body
-	}
-	var b strings.Builder
-	var tag strings.Builder
-	inTag := false
-	for _, r := range m.Formatted {
-		switch {
-		case r == '<':
-			inTag = true
-			tag.Reset()
-		case r == '>':
-			inTag = false
-			name := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tag.String(), "/")))
-			if strings.HasPrefix(name, "br") || strings.HasPrefix(name, "p") ||
-				strings.HasPrefix(name, "div") || strings.HasPrefix(name, "li") {
-				b.WriteRune('\n')
-			}
-		case inTag:
-			tag.WriteRune(r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	text := html.UnescapeString(b.String())
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	// Collapse the blank lines produced by block tags, but keep intentional
-	// paragraph breaks so quoted/formatted replies stay readable.
-	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines))
-	blank := false
-	for _, line := range lines {
-		line = strings.TrimRight(line, " \t")
-		if line == "" {
-			if blank || len(out) == 0 {
-				continue
-			}
-			blank = true
-		} else {
-			blank = false
-		}
-		out = append(out, line)
-	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	return richDocFor(m).Text
 }
 
 // drawAvatar renders an mxc room/user avatar when its texture is ready and

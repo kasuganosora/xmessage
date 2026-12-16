@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -72,6 +73,152 @@ func parseBackend(name string) (ui.BackendType, error) {
 	default:
 		return ui.BackendAuto, fmt.Errorf("未知渲染后端 %q（auto/metal/vulkan/gl）", name)
 	}
+}
+
+// appRuntime owns everything that must be rebuilt when the user logs in from
+// the GUI: client, session, sync goroutine, crypto and the saved account book.
+type appRuntime struct {
+	ctx            context.Context
+	store          *matrix.Store
+	ctl            *panel.Controller
+	sessPath       string
+	settings       panel.Settings
+	noE2EE         bool
+	session        *matrix.Session
+	sessionCancel  context.CancelFunc
+	historyWarning string
+}
+
+// install persists credentials, restores local state and starts /sync. It is
+// shared by CLI startup and the in-app login form so the two paths cannot
+// drift apart (crypto init, persister wiring, account book).
+func (rt *appRuntime) install(client *matrix.Client, password string) (*matrix.Session, error) {
+	if err := saveSession(rt.sessPath, savedSession{
+		Server: client.Server, UserID: client.UserID,
+		Token: client.Token, DeviceID: client.DeviceID,
+	}); err != nil {
+		return nil, fmt.Errorf("保存令牌失败: %w", err)
+	}
+	if password != "" {
+		client.Password = password
+	}
+	if client.UserID != "" {
+		book, err := matrix.LoadAccounts()
+		if err != nil {
+			book = matrix.AccountBook{}
+		}
+		book.Upsert(matrix.Account{
+			UserID: client.UserID, Server: client.Server,
+			DeviceID: client.DeviceID, File: rt.sessPath,
+		})
+		if err := book.Save(); err != nil {
+			fmt.Fprintln(os.Stderr, "保存账号列表失败（本次仍可继续）：", err)
+		}
+	}
+	rt.store.SetIdentity(client.UserID, client.Server)
+	if p, err := matrix.NewPersister(client.UserID, client.DeviceID); err == nil {
+		// The key must be installed before Load: an encrypted transcript
+		// cannot be read with the plaintext path.
+		if rt.settings.EncryptLocalHistory && client.Token != "" {
+			p.SetEncryptionKey(client.Token)
+		}
+		rt.historyWarning = ""
+		if ps, err := p.Load(); err == nil {
+			if ps.UserID == client.UserID && ps.Server == client.Server {
+				rt.store.Restore(ps)
+				rt.store.SetIdentity(client.UserID, client.Server)
+			}
+		} else if !os.IsNotExist(err) {
+			// A decryption failure must not silently look like an empty
+			// transcript: tell the user how to recover instead.
+			rt.historyWarning = "本地历史读取失败：" + err.Error() +
+				"（可在设置中调整「本地历史加密」后重启，或删除该设备的历史文件）"
+		}
+		rt.store.SetPersister(p)
+	}
+	if rt.sessionCancel != nil {
+		rt.sessionCancel()
+	}
+	sctx, cancel := context.WithCancel(rt.ctx)
+	rt.sessionCancel = cancel
+	session := matrix.NewSession(client, rt.store)
+	if rt.settings.E2EE && !rt.noE2EE && client.DeviceID != "" {
+		statePath, err := matrix.CryptoStorePath(client.UserID, client.DeviceID)
+		if err == nil {
+			cr, err := matrix.NewCrypto(rt.ctx, client, rt.store, client.DeviceID, statePath)
+			if err != nil {
+				// Start in plaintext rather than crashing: unknown rooms
+				// will show an undecryptable placeholder.
+				fmt.Fprintln(os.Stderr, "端到端加密初始化失败：", err)
+			} else {
+				session.AttachCrypto(cr)
+			}
+		}
+	}
+	rt.session = session
+	go session.Run(sctx)
+	if rt.ctl != nil {
+		rt.ctl.AttachSession(session)
+	}
+	return session, nil
+}
+
+func (rt *appRuntime) login(req panel.LoginRequest) (string, error) {
+	client, err := matrix.NewClient(req.Server, nil)
+	if err != nil {
+		return "", err
+	}
+	if req.Token != "" {
+		client.Token = req.Token
+		if _, err := client.Whoami(rt.ctx); err != nil {
+			return "", fmt.Errorf("令牌校验失败: %w", err)
+		}
+	} else {
+		if err := client.Login(rt.ctx, req.User, req.Password); err != nil {
+			return "", err
+		}
+	}
+	if _, err := rt.install(client, req.Password); err != nil {
+		return "", err
+	}
+	return client.UserID, nil
+}
+
+func (rt *appRuntime) loginFlows(server string) ([]string, error) {
+	client, err := matrix.NewClient(server, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.LoginFlows(rt.ctx)
+}
+
+func (rt *appRuntime) savedAccounts() []panel.LoginAccount {
+	book, err := matrix.LoadAccounts()
+	if err != nil {
+		return nil
+	}
+	out := make([]panel.LoginAccount, 0, len(book.Accounts))
+	for _, a := range book.Accounts {
+		label := a.UserID
+		if book.Active == a.UserID+"|"+a.DeviceID {
+			label = "● " + label
+		}
+		out = append(out, panel.LoginAccount{
+			Key: a.UserID + "|" + a.DeviceID, Label: label,
+			Sub: a.Server + " · " + a.DeviceID,
+		})
+	}
+	return out
+}
+
+func (rt *appRuntime) switchAccount(key string) error {
+	cmd := exec.Command(os.Args[0], "-account", key)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	os.Exit(0)
+	return nil
 }
 
 func main() {
@@ -152,19 +299,27 @@ func main() {
 		os.Exit(2)
 	}
 
+	settings := panel.LoadSettings()
+	settings.Backend = *backend // informational only; -backend is authoritative
+	useSDF := *sdf || settings.FontSDF
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	store := matrix.NewStore()
-	var session *matrix.Session
-	// A previously saved token is a valid credential source: without this
-	// check a second launch would silently fall back to the offline demo.
+	rt := &appRuntime{
+		ctx: ctx, store: store, sessPath: sessPath,
+		settings: settings, noE2EE: *noE2EE,
+	}
+
 	saved, savedErr := loadSession(sessPath)
 	hasCredentials := *homeserver != "" || *token != "" || *password != "" || *user != "" || savedErr == nil
-	demoMode := *demo || !hasCredentials
+	demoMode := *demo
+	showLogin := !demoMode && !hasCredentials
+	loginStatus := ""
 
 	if demoMode {
 		matrix.LoadDemo(store, "@me:example.org")
-	} else {
+	} else if hasCredentials {
 		server := *homeserver
 		if server == "" {
 			server = saved.Server
@@ -174,12 +329,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "错误：", err)
 			os.Exit(2)
 		}
+		pass := ""
+		fail := ""
 		switch {
 		case *token != "":
 			client.Token = *token
 			if _, err := client.Whoami(ctx); err != nil {
-				fmt.Fprintln(os.Stderr, "令牌校验失败：", err)
-				os.Exit(1)
+				fail = "令牌校验失败：" + err.Error()
 			}
 		case *password != "":
 			if *user == "" {
@@ -187,21 +343,14 @@ func main() {
 				os.Exit(2)
 			}
 			if err := client.Login(ctx, *user, *password); err != nil {
-				fmt.Fprintln(os.Stderr, "登录失败：", err)
-				os.Exit(1)
+				fail = "登录失败：" + err.Error()
 			}
-			if err := saveSession(sessPath, savedSession{
-				Server: client.Server, UserID: client.UserID,
-				Token: client.Token, DeviceID: client.DeviceID,
-			}); err != nil {
-				fmt.Fprintln(os.Stderr, "保存令牌失败（本次仍可继续）：", err)
-			}
+			pass = *password
 		case savedErr == nil:
 			client.Token = saved.Token
 			client.UserID = saved.UserID
 			if _, err := client.Whoami(ctx); err != nil {
-				fmt.Fprintln(os.Stderr, "已保存的令牌失效（可用 -logout 清除）：", err)
-				os.Exit(1)
+				fail = "已保存的令牌失效，请重新登录：" + err.Error()
 			}
 		case *user != "" && *password == "":
 			// Some homeservers only offer SSO. We cannot host the browser
@@ -210,68 +359,36 @@ func main() {
 			if ferr == nil {
 				for _, f := range flows {
 					if f == "m.login.sso" {
-						fmt.Fprintln(os.Stderr, "该服务器要求 SSO 登录，请在浏览器完成认证后把 access token 传给 -token")
-						os.Exit(2)
+						fail = "该服务器要求 SSO 登录，请在浏览器完成认证后把 access token 填到 Token 页"
 					}
 				}
 			}
-			fmt.Fprintln(os.Stderr, "错误：-user 需要同时提供 -password 或 -token")
-			os.Exit(2)
+			if fail == "" {
+				fmt.Fprintln(os.Stderr, "错误：-user 需要同时提供 -password 或 -token")
+				os.Exit(2)
+			}
 		default:
 			fmt.Fprintln(os.Stderr, "错误：需要 -token、-password 或已保存的会话；也可用 -demo 离线演示")
 			os.Exit(2)
 		}
-		if *password != "" {
-			client.Password = *password
-		}
-		if client.UserID != "" {
-			book, berr := matrix.LoadAccounts()
-			if berr != nil {
-				book = matrix.AccountBook{}
-			}
-			book.Upsert(matrix.Account{
-				UserID: client.UserID, Server: client.Server,
-				DeviceID: client.DeviceID, File: sessPath,
-			})
-			if err := book.Save(); err != nil {
-				fmt.Fprintln(os.Stderr, "保存账号列表失败（本次仍可继续）：", err)
+		if fail != "" {
+			// A stale token should lead to the login form, not kill the app.
+			loginStatus = fail
+			showLogin = true
+		} else {
+			if _, err := rt.install(client, pass); err != nil {
+				fmt.Fprintln(os.Stderr, "初始化会话失败：", err)
+				loginStatus = err.Error()
+				showLogin = true
 			}
 		}
-		store.SetIdentity(client.UserID, client.Server)
-		session = matrix.NewSession(client, store)
-		// Restore the local transcript before the sync loop starts. An
-		// account/device mismatch (or a corrupt file) falls back to /sync.
-		if p, perr := matrix.NewPersister(client.UserID, client.DeviceID); perr == nil {
-			if ps, lerr := p.Load(); lerr == nil && ps.UserID == client.UserID && ps.Server == client.Server {
-				store.Restore(ps)
-				if *password != "" {
-					client.Password = *password
-				}
-				store.SetIdentity(client.UserID, client.Server)
-			}
-			store.SetPersister(p)
-		}
-		if !*noE2EE && client.DeviceID != "" {
-			statePath, pathErr := matrix.CryptoStorePath(client.UserID, client.DeviceID)
-			if pathErr == nil {
-				cr, cryptoErr := matrix.NewCrypto(ctx, client, store, client.DeviceID, statePath)
-				if cryptoErr != nil {
-					// Start in plaintext rather than crashing: unknown rooms
-					// will show an undecryptable placeholder.
-					fmt.Fprintln(os.Stderr, "端到端加密初始化失败：", cryptoErr)
-				} else {
-					session.AttachCrypto(cr)
-				}
-			}
-		}
-		go session.Run(ctx)
 	}
 
 	if ui.NewFontEngine() == nil {
 		fmt.Fprintln(os.Stderr, "提示：未检测到 FreeType，已切换到纯 Go 字体引擎")
 	}
 	app, err := ui.NewApp(ui.AppOptions{
-		Title: "Matrix", Width: *width, Height: *height, Backend: bt, FontSDF: *sdf,
+		Title: "Matrix", Width: *width, Height: *height, Backend: bt, FontSDF: useSDF,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "界面初始化失败：", err)
@@ -279,11 +396,33 @@ func main() {
 	}
 	defer app.Destroy()
 
-	ctl := panel.New(app, store, session, demoMode, ctx)
+	ctl := panel.New(app, store, rt.session, demoMode, ctx)
+	rt.ctl = ctl
+	ctl.ApplySettings(settings)
+	ctl.SetIndexHandler(store.SetSearchIndex)
+	store.SetSearchIndex(settings.SearchIndex)
+	ctl.SetLoginHandler(rt.login)
+	ctl.SetLoginFlows(rt.loginFlows)
+	ctl.SetSavedAccounts(rt.savedAccounts)
+	ctl.SetAccountSwitcher(rt.switchAccount)
 	app.SetOnLayout(ctl.Layout)
-	if demoMode {
+	if rt.historyWarning != "" {
+		ctl.NotifyHistoryWarning(rt.historyWarning)
+	}
+	if showLogin {
+		defaultServer := *homeserver
+		if defaultServer == "" && savedErr == nil {
+			defaultServer = saved.Server
+		}
+		ctl.SetLoginServer(defaultServer)
+		ctl.OpenLogin(loginStatus)
+	}
+	switch {
+	case demoMode:
 		fmt.Println("Matrix 客户端（演示模式）：内置示例会话，输入框可直接发消息")
-	} else {
+	case showLogin:
+		fmt.Println("Matrix 客户端：等待登录")
+	default:
 		fmt.Println("Matrix 客户端已连接：", store.Snapshot().Server)
 	}
 	if err := app.Run(); err != nil {

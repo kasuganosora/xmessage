@@ -232,6 +232,85 @@ func (s *Store) FindMessage(roomID, eventID string) (Message, bool) {
 	return Message{}, false
 }
 
+// ThreadMessages returns the root row followed by every locally known reply,
+// in timestamp order. It is a detached read: /relations pages can be merged
+// by the UI without ever putting thread replies into the main transcript.
+func (s *Store) ThreadMessages(roomID, rootID string) []Message {
+	st := s.Snapshot()
+	rows := st.Messages[roomID]
+	out := make([]Message, 0, 8)
+	for _, m := range rows {
+		if m.ID == rootID || m.ThreadRoot == rootID {
+			out = append(out, m)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].TS < out[j].TS })
+	return out
+}
+
+// LastThreadEvent returns the event ID and body the next thread reply should
+// point at via m.in_reply_to. When there is no reply yet that is the root.
+func (s *Store) LastThreadEvent(roomID, rootID string) (string, string) {
+	ms := s.ThreadMessages(roomID, rootID)
+	if len(ms) == 0 {
+		return rootID, ""
+	}
+	last := ms[len(ms)-1]
+	if last.ID == "" {
+		last.ID = rootID
+	}
+	return last.ID, last.Body
+}
+
+// MessageFromEvent converts one already-decrypted event using the room's
+// display names. Unlike appendEvent it does not mutate the store, so callers
+// can render /relations or /context results in a side pane.
+func (s *Store) MessageFromEvent(roomID string, ev Event) (Message, bool) {
+	s.mu.RLock()
+	names := cloneNames(s.names[roomID])
+	self := s.userID
+	s.mu.RUnlock()
+	m, ok := eventMessage(ev, names, self)
+	if !ok {
+		return m, false
+	}
+	m.RoomID = roomID
+	if rel := ParseRelation(ev.Content); rel.Type == relInReplyTo {
+		m.ReplyTo = rel.EventID
+	}
+	m.Format, _ = ev.Content["format"].(string)
+	m.Formatted, _ = ev.Content["formatted_body"].(string)
+	return m, true
+}
+
+// MergeThreadMessages unions two sets of thread rows by event ID, keeping
+// the locally known row when both have it (it carries receipts, edits and
+// reactions folded by /sync), and sorts the result by timestamp.
+func MergeThreadMessages(local, remote []Message) []Message {
+	seen := make(map[string]bool, len(local)+len(remote))
+	out := make([]Message, 0, len(local)+len(remote))
+	for _, m := range local {
+		if m.ID != "" {
+			if seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+		}
+		out = append(out, m)
+	}
+	for _, m := range remote {
+		if m.ID != "" {
+			if seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+		}
+		out = append(out, m)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].TS < out[j].TS })
+	return out
+}
+
 // SearchMessages is a local full-text search over the retained transcript.
 // Results are ordered newest first and capped so a broad query cannot stall
 // the render thread.
@@ -243,10 +322,25 @@ func (s *Store) SearchMessages(query string, limit int) []Message {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	candidates, restricted := map[messageKey]bool{}, false
+	if s.SearchIndexEnabled() {
+		if keys, ok := s.candidateKeys(q); ok && keys != nil {
+			candidates, restricted = keys, true
+		}
+	}
 	s.mu.RLock()
 	var hits []Message
-	for _, ms := range s.messages {
+	for roomID, ms := range s.messages {
 		for _, m := range ms {
+			if restricted {
+				key := messageKey{roomID: roomID, event: m.ID}
+				if key.event == "" {
+					key.event = m.TxnID
+				}
+				if !candidates[key] {
+					continue
+				}
+			}
 			if strings.Contains(strings.ToLower(m.Body), q) ||
 				(m.Attachment != nil && strings.Contains(strings.ToLower(m.Attachment.Filename), q)) {
 				hits = append(hits, m)
@@ -384,6 +478,40 @@ func (s *Store) SetRoomPublished(roomID string, published bool) {
 	}
 	s.mu.Unlock()
 	s.notify()
+}
+
+// SetRoomAllowedSpaces mirrors a join_rules write locally so the settings
+// sheet shows the new allowlist before the /sync echo arrives.
+func (s *Store) SetRoomAllowedSpaces(roomID string, ids []string) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].AllowedSpaces = append([]string(nil), ids...)
+	}
+	s.mu.Unlock()
+	s.notify()
+	s.MaybePersist(false)
+}
+
+func (s *Store) SetRoomJoinRule(roomID, rule string) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].JoinRule = rule
+	}
+	s.mu.Unlock()
+	s.notify()
+}
+
+// SetRoomSpaceLinks mirrors a batch of m.space.child / m.space.parent
+// writes so the hierarchy sheet re-renders without waiting for /sync.
+func (s *Store) SetRoomSpaceLinks(roomID string, children, parents []string) {
+	s.mu.Lock()
+	if i := s.roomIndex(roomID); i >= 0 {
+		s.rooms[i].SpaceChildren = append([]string(nil), children...)
+		s.rooms[i].SpaceParents = append([]string(nil), parents...)
+	}
+	s.mu.Unlock()
+	s.notify()
+	s.MaybePersist(false)
 }
 
 func (s *Store) SetRoomPower(roomID string, pl PowerLevels) {

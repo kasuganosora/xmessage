@@ -16,7 +16,7 @@ func wheel(ctl *Controller, dy float32) {
 		&event.Event{Type: event.MouseWheel, WheelDY: dy})
 }
 
-func TestChatStartsAtNewestMessage(t *testing.T) {
+func TestVisualChatStartsAtNewestMessage(t *testing.T) {
 	e := newVisualEnv(t, 1280, 800)
 	defer e.close()
 	root, ctl, _ := e.build(t)
@@ -42,7 +42,7 @@ func TestChatStartsAtNewestMessage(t *testing.T) {
 	}
 }
 
-func TestChatWheelScrollsIntoHistoryAndBack(t *testing.T) {
+func TestVisualChatWheelScrollsIntoHistoryAndBack(t *testing.T) {
 	// A short window forces the demo transcript to overflow the viewport.
 	e := newVisualEnv(t, 1280, 520)
 	defer e.close()
@@ -69,7 +69,7 @@ func TestChatWheelScrollsIntoHistoryAndBack(t *testing.T) {
 	}
 }
 
-func TestChatHeaderInfoButtonTogglesDetail(t *testing.T) {
+func TestVisualChatHeaderInfoButtonTogglesDetail(t *testing.T) {
 	e := newVisualEnv(t, 1280, 800)
 	defer e.close()
 	root, ctl, _ := e.build(t)
@@ -99,7 +99,7 @@ func TestChatHeaderInfoButtonTogglesDetail(t *testing.T) {
 	}
 }
 
-func TestDetailActionHitRegions(t *testing.T) {
+func TestVisualDetailActionHitRegions(t *testing.T) {
 	e := newVisualEnv(t, 1280, 800)
 	defer e.close()
 	root, ctl, _ := e.build(t)

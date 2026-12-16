@@ -57,6 +57,7 @@ type Controller struct {
 	anchorID   string // event to centre after a /context jump
 	ovInput    string
 	menuMsg    matrix.Message
+	menuRows   []overlayRow
 	menuX      float32
 	menuY      float32
 	viewerTex  render.TextureHandle
@@ -64,6 +65,43 @@ type Controller struct {
 	replyTo    *matrix.Message
 	editID     string
 
+	settings      Settings
+	settingsSaver func(Settings) error // injectable for tests; nil = disk
+	indexHandler  func(bool)           // toggles the derived search index
+	// Async work must not touch the retained-mode widget tree: core.Tree is
+	// not thread-safe. postUI queues UI-thread callbacks that Layout drains.
+	uiMu    sync.Mutex
+	uiTasks []func()
+	// Login form state. The host (main.go) owns credential bootstrapping;
+	// the panel only collects input and reports the outcome.
+	loginHandler    func(LoginRequest) (string, error)
+	flowsHandler    func(string) ([]string, error)
+	accountsHandler func() []LoginAccount
+	switchHandler   func(string) error
+	loginMode       int
+	// loginMu guards loginStatus/loginBusy: the credential bootstrap runs in a
+	// goroutine while the render loop reads both on the UI thread.
+	loginMu     sync.RWMutex
+	loginStatus string
+	loginBusy   bool
+	loginServer *widget.Input
+	loginUser   *widget.Input
+	loginPass   *widget.Input
+	loginToken  *widget.Input
+
+	verify       matrix.VerificationState
+	threadMu     sync.Mutex
+	threadRoom   string
+	threadRoot   string
+	threadMsgs   []matrix.Message
+	threadPage   int
+	pushMu       sync.RWMutex
+	pushRules    map[string][]matrix.PushRule
+	uploadMu     sync.Mutex
+	uploadName   string
+	uploadSent   int64
+	uploadTotal  int64
+	uploadCancel context.CancelFunc
 	lastNotifyTS int64
 	notifyInit   bool
 	hist         historyState
@@ -128,7 +166,8 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c := &Controller{
 		tree: tree, cfg: cfg, root: root, store: store, session: session,
 		demo: demo, ctx: ctx, hoverRow: -1, fileSrc: newDiskFileSource(),
-		rooms: []matrix.Room{}, messages: map[string][]matrix.Message{},
+		settings: DefaultSettings(),
+		rooms:    []matrix.Room{}, messages: map[string][]matrix.Message{},
 		detailOn:   true,
 		presence:   map[string]string{},
 		thumbBytes: map[string][]byte{}, thumbLoading: map[string]bool{}, thumbFailed: map[string]bool{},
@@ -161,7 +200,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.compose.SetFontSize(14)
 	c.compose.OnEnter(func(string) { c.sendMessage() })
 	c.compose.OnChange(func(string) {
-		if c.session != nil && c.selected != "" {
+		if c.settings.SendTyping && c.session != nil && c.selected != "" {
 			c.session.NotifyTyping(c.ctx, c.selected)
 		}
 	})
@@ -206,6 +245,28 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	parent.AppendChild(c.modalInput)
 	parent.AppendChild(c.modalArea)
 	parent.AppendChild(c.expand)
+
+	c.loginServer = widget.NewInput(tree, cfg)
+	c.loginServer.SetPlaceholder("https://example.org")
+	c.loginServer.SetFontSize(13)
+	c.loginServer.OnEnter(func(string) { c.probeLoginFlows() })
+	c.loginUser = widget.NewInput(tree, cfg)
+	c.loginUser.SetPlaceholder("@me:example.org")
+	c.loginUser.SetFontSize(13)
+	c.loginUser.OnEnter(func(string) { c.submitLogin() })
+	c.loginPass = widget.NewInput(tree, cfg)
+	c.loginPass.SetPlaceholder("密码（不会写入磁盘）")
+	c.loginPass.SetType(widget.InputTypePassword)
+	c.loginPass.SetFontSize(13)
+	c.loginPass.OnEnter(func(string) { c.submitLogin() })
+	c.loginToken = widget.NewInput(tree, cfg)
+	c.loginToken.SetPlaceholder("access token（SSO 或已有设备）")
+	c.loginToken.SetFontSize(13)
+	c.loginToken.OnEnter(func(string) { c.submitLogin() })
+	for _, inp := range []*widget.Input{c.loginServer, c.loginUser, c.loginPass, c.loginToken} {
+		parent.AppendChild(inp)
+	}
+
 	c.overlay.onMouse(event.MouseClick, c.clickOverlay)
 	c.chat.On(event.MouseDown, func(ev *event.Event) {
 		if ev.Button != event.MouseButtonRight {
@@ -241,7 +302,38 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 
 // Layout is the App's OnLayout hook: drain store notifications, then assign
 // exact bounds. No CSS flexbox runs inside the panes, so rows never drift.
+// postUI schedules fn on the UI thread. A store signal wakes the layout loop
+// even when the app is otherwise idle, so the callback runs on the next frame.
+func (c *Controller) postUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	c.uiMu.Lock()
+	c.uiTasks = append(c.uiTasks, fn)
+	c.uiMu.Unlock()
+	if c.store != nil {
+		c.store.SignalChanged()
+	}
+}
+
+func (c *Controller) drainUITasks() {
+	c.uiMu.Lock()
+	tasks := c.uiTasks
+	c.uiTasks = nil
+	c.uiMu.Unlock()
+	for _, fn := range tasks {
+		fn()
+	}
+}
+
+func (c *Controller) markDirty() {
+	if c.tree != nil {
+		c.tree.MarkDirty(c.tree.Root())
+	}
+}
+
 func (c *Controller) Layout(tree *core.Tree, _ widget.Widget, w, h float32) {
+	c.drainUITasks()
 	changed := false
 	for {
 		select {
@@ -267,6 +359,8 @@ func (c *Controller) refresh() {
 	c.applyAnchor()
 	c.notifyNewMessages(st.Messages)
 	c.loadPresence(st)
+	c.syncVerificationState()
+	c.refreshThread()
 	switch {
 	case c.demo:
 		c.status = "演示模式 · 本地示例会话"
@@ -398,7 +492,9 @@ func (c *Controller) selectRoom(id string) {
 	}
 	c.selected = id
 	c.chatOff = 0
-	c.markRoomRead(id)
+	if c.settings.AutoMarkRead {
+		c.markRoomRead(id)
+	}
 	c.tree.MarkDirty(c.tree.Root())
 }
 
@@ -516,8 +612,33 @@ func (c *Controller) addShortcuts() {
 			c.openTool("search")
 		case ev.Modifiers.Ctrl && ev.Key == event.KeyK:
 			c.openTool("rooms")
+		case ev.Modifiers.Ctrl && ev.Key == event.KeyComma:
+			c.openTool("settings")
+		case ev.Modifiers.Ctrl && ev.Modifiers.Shift && ev.Key == event.KeyV:
+			c.sendPath("")
 		}
 	})
+}
+
+// syncVerificationState opens the SAS sheet when a new request arrives or
+// the emoji list is ready, so an incoming to-device verification request is
+// not silently missed while the user is reading another conversation.
+func (c *Controller) syncVerificationState() {
+	if c.session == nil {
+		c.verify = matrix.VerificationState{}
+		return
+	}
+	st := c.session.VerificationState()
+	if st.Stage == c.verify.Stage && st.TxnID == c.verify.TxnID {
+		return
+	}
+	c.verify = st
+	if st.Stage == matrix.VerifyRequested || st.Stage == matrix.VerifyEmoji {
+		c.openOverlay(ovVerify, "交互式验证")
+	}
+	if c.tree != nil {
+		c.tree.MarkDirty(c.tree.Root())
+	}
 }
 
 // loadPresence fetches the peer's presence for DMs on demand. /sync excludes

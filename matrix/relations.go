@@ -17,6 +17,7 @@ const (
 	relReplace    = "m.replace"
 	relAnnotation = "m.annotation"
 	relInReplyTo  = "m.in_reply_to"
+	relThread     = "m.thread"
 )
 
 func relates(eventID, relType string) map[string]any {
@@ -59,6 +60,34 @@ func EditContent(body string, eventID string) map[string]any {
 	return content
 }
 
+// ThreadContent builds an m.thread reply. The root event ID identifies the
+// thread; m.in_reply_to points at the latest event in the thread. A fallback
+// quote is required for clients that do not render thread relations.
+func ThreadContent(body, rootID, prevID string, quoted string) map[string]any {
+	rel := map[string]any{
+		"rel_type":        relThread,
+		"event_id":        rootID,
+		"is_falling_back": true,
+	}
+	if prevID != "" {
+		rel["m.in_reply_to"] = map[string]any{"event_id": prevID}
+	}
+	quoted = strings.TrimSpace(quoted)
+	if quoted == "" {
+		quoted = "…"
+	}
+	lines := strings.Split(quoted, "\n")
+	for i, l := range lines {
+		lines[i] = "> " + l
+	}
+	fallback := strings.Join(lines, "\n") + "\n\n" + body
+	return map[string]any{
+		"msgtype":      "m.text",
+		"body":         fallback,
+		"m.relates_to": rel,
+	}
+}
+
 // ReactionContent builds an m.annotation relation.
 func ReactionContent(key, eventID string) map[string]any {
 	content := relates(eventID, relAnnotation)
@@ -68,9 +97,10 @@ func ReactionContent(key, eventID string) map[string]any {
 
 // Relation describes a parsed m.relates_to block for the store.
 type Relation struct {
-	Type    string
-	EventID string
-	Key     string
+	Type      string
+	EventID   string
+	Key       string
+	InReplyTo string // m.in_reply_to inside an m.thread relation
 }
 
 // ParseRelation extracts the relation of a timeline event. Unknown relation
@@ -90,8 +120,14 @@ func ParseRelation(content map[string]any) Relation {
 		r.Key, _ = raw["key"].(string)
 	}
 	if in, ok := raw["m.in_reply_to"].(map[string]any); ok {
-		r.Type = relInReplyTo
-		r.EventID, _ = in["event_id"].(string)
+		r.InReplyTo, _ = in["event_id"].(string)
+		// A plain reply has no rel_type; an m.thread relation keeps its
+		// own type and root event ID in EventID, using InReplyTo for the
+		// latest event in that thread.
+		if r.Type == "" {
+			r.Type = relInReplyTo
+			r.EventID = r.InReplyTo
+		}
 	}
 	return r
 }

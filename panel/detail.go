@@ -85,11 +85,12 @@ func (c *Controller) drawDetail(p *painter, b uimath.Rect) {
 }
 
 var detailTools = []struct{ key, label string }{
-	{"search", "搜索"}, {"rooms", "房间"}, {"accounts", "账号"}, {"crypto", "加密"},
+	{"search", "搜索"}, {"rooms", "房间"}, {"accounts", "账号"}, {"crypto", "加密"}, {"settings", "设置"},
 }
 
 func (c *Controller) detailToolRect(b uimath.Rect, i int) uimath.Rect {
-	w := (b.Width - 32 - 3*6) / 4
+	n := float32(len(detailTools))
+	w := (b.Width - 32 - (n-1)*6) / n
 	return uimath.NewRect(b.X+16+float32(i)*(w+6), b.Height-72, w, 30)
 }
 
@@ -115,6 +116,8 @@ func (c *Controller) openTool(key string) {
 	case "crypto":
 		c.ovInput = ""
 		c.openOverlay(ovCrypto, "端到端加密")
+	case "settings":
+		c.openOverlay(ovSettings, "设置")
 	}
 }
 

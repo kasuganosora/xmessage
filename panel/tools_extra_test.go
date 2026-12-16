@@ -129,3 +129,20 @@ func TestPagedRowsStayInsideTheSheet(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryInputAndPageParsing(t *testing.T) {
+	server, search := parseDirectoryInput("server=example.org  chat  rooms")
+	if server != "example.org" || search != "chat rooms" {
+		t.Fatalf("input = %q / %q", server, search)
+	}
+	if s, q := parseDirectoryInput("only keyword"); s != "" || q != "only keyword" {
+		t.Fatalf("plain input = %q / %q", s, q)
+	}
+	srv, since := parseDirectoryPage("example.org|s123")
+	if srv != "example.org" || since != "s123" {
+		t.Fatalf("page = %q / %q", srv, since)
+	}
+	if srv, since = parseDirectoryPage("s123"); srv != "" || since != "s123" {
+		t.Fatalf("legacy page = %q / %q", srv, since)
+	}
+}

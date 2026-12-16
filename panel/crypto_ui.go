@@ -30,6 +30,7 @@ func (c *Controller) cryptoRows() []overlayRow {
 		}
 	}
 	rows = append(rows,
+		overlayRow{Key: "crypto:verification", Label: "交互式验证 (SAS / emoji)", Sub: "与对方设备核对 emoji 并标记可信"},
 		overlayRow{Key: "crypto:export", Label: "导出恢复密钥", Sub: "显示为一次性文本，请自行妥善保存"},
 		overlayRow{Key: "crypto:import", Label: "导入恢复密钥", Sub: "在输入框里粘贴恢复密钥"},
 		overlayRow{Key: "crypto:backup", Label: "从密钥备份恢复历史消息", Sub: "下载并导入线上 Megolm 会话密钥"},
@@ -64,6 +65,8 @@ func (c *Controller) cryptoAction(key string) {
 		}()
 	}
 	switch key {
+	case "verification":
+		c.openOverlay(ovVerify, "交互式验证")
 	case "export":
 		run(func() (string, error) { return c.session.ExportRecoveryKey(c.ctx) })
 	case "import":

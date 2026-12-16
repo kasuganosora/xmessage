@@ -35,7 +35,7 @@ func TestAPIExtraEndpoints(t *testing.T) {
 			func() error { _, err := c.GetEvent(ctx, room, "$ev"); return err }},
 		{"context", "GET", "/_matrix/client/v3/rooms/!r:example.org/context/$ev?limit=20", "",
 			func() error { _, err := c.Context(ctx, room, "$ev", 20); return err }},
-		{"relations", "GET", "/_matrix/client/v3/rooms/!r:example.org/relations/$ev/m.replace?dir=f&limit=30", "",
+		{"relations", "GET", "/_matrix/client/v1/rooms/!r:example.org/relations/$ev/m.replace?dir=f&limit=30", "",
 			func() error { _, err := c.Relations(ctx, room, "$ev", "m.replace", "", "", "f", 30); return err }},
 		{"publicRooms", "POST", "/_matrix/client/v3/publicRooms?server=example.org&since=nb", `"limit":20`,
 			func() error { _, err := c.PublicRoomsPaged(ctx, "example.org", "", "nb", 20); return err }},

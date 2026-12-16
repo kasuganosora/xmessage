@@ -43,6 +43,8 @@ func TestSettingsRowsCoverAllGovernance(t *testing.T) {
 		"setdirectory", "poweruser", "powerbyid", "threshold", "setlevel",
 		"setthresholdlevel", "unban", "upgradeversion", "setalias", "canonical",
 		"delalias", "resolve", "child", "parent", "settings",
+		"allowed", "spaces", "allowedadd", "alloweddel",
+		"spaceaddchild", "spaceaddparent", "spacedelchild", "spacedelparent",
 	} {
 		handled[op] = true
 	}

@@ -61,8 +61,7 @@ func TestDownloadTargetDoesNotClobber(t *testing.T) {
 }
 
 func TestAttachmentBubbleGeometryAndHit(t *testing.T) {
-	e := newVisualEnv(t, 1280, 800)
-	defer e.close()
+	e := newHeadlessEnv(1280, 800)
 	root, ctl, _ := e.build(t)
 	e.frame(root, ctl)
 	room := ctl.selected
@@ -111,6 +110,7 @@ func TestAttachmentBubbleGeometryAndHit(t *testing.T) {
 func TestUndecodableThumbnailIsNotRefetched(t *testing.T) {
 	ctl := &Controller{
 		cfg:          &widget.Config{},
+		settings:     DefaultSettings(),
 		thumbBytes:   map[string][]byte{},
 		thumbLoading: map[string]bool{},
 		thumbFailed:  map[string]bool{},

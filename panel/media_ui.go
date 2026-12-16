@@ -103,6 +103,11 @@ func (c *Controller) textureForURI(p *painter, key string, a *matrix.Attachment,
 	if key == "" || a == nil {
 		return render.InvalidTexture
 	}
+	// Explicit previews still fetch; this switch only stops the automatic
+	// thumbnail traffic generated while drawing a transcript.
+	if thumbnail && !c.settings.MediaAutoDownload {
+		return render.InvalidTexture
+	}
 	if tex := c.thumbs[key]; tex != render.InvalidTexture {
 		return tex
 	}

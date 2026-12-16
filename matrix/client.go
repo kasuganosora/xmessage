@@ -94,6 +94,15 @@ func (c *Client) doBytes(ctx context.Context, method, path, contentType string,
 	if err != nil {
 		return nil, nil, err
 	}
+	// NewRequest only infers ContentLength for *bytes.Reader / *bytes.Buffer /
+	// *strings.Reader. Custom streaming bodies (e.g. the upload progress
+	// reader) would otherwise go out as chunked, which Synapse rejects with
+	// "Request must specify a Content-Length".
+	if req.ContentLength == 0 && body != nil {
+		if sized, ok := body.(interface{ Len() int }); ok {
+			req.ContentLength = int64(sized.Len())
+		}
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

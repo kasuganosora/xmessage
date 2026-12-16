@@ -49,6 +49,8 @@ type Store struct {
 	// decrypt is installed by the crypto layer. It turns m.room.encrypted
 	// into the cleartext event before the normal render path sees it.
 	decrypt func(roomID string, ev Event) (Event, bool)
+	// search holds the optional derived full-text index.
+	search searchIndex
 }
 
 func NewStore() *Store {
@@ -66,6 +68,11 @@ func NewStore() *Store {
 
 func (s *Store) Changed() <-chan struct{} { return s.changed }
 
+// SignalChanged lets components that keep their own state (for example the
+// interactive verification flow) ask the UI for a redraw without inventing
+// a second notification channel.
+func (s *Store) SignalChanged() { s.notify() }
+
 // SetDecryptor installs the E2EE hook. It is called under the store lock, so
 // implementations must not call back into Store.
 func (s *Store) SetDecryptor(fn func(roomID string, ev Event) (Event, bool)) {
@@ -75,6 +82,7 @@ func (s *Store) SetDecryptor(fn func(roomID string, ev Event) (Event, bool)) {
 }
 
 func (s *Store) notify() {
+	s.bumpIndexVersion()
 	select {
 	case s.changed <- struct{}{}:
 	default:
@@ -122,6 +130,7 @@ func (s *Store) Snapshot() State {
 		r.Typing = append([]string(nil), r.Typing...)
 		r.PinnedEvents = append([]string(nil), r.PinnedEvents...)
 		r.AltAliases = append([]string(nil), r.AltAliases...)
+		r.AllowedSpaces = append([]string(nil), r.AllowedSpaces...)
 		r.SpaceParents = append([]string(nil), r.SpaceParents...)
 		r.SpaceChildren = append([]string(nil), r.SpaceChildren...)
 		r.DisplayName = cloneNames(r.DisplayName)
@@ -143,6 +152,14 @@ func (s *Store) Snapshot() State {
 			}
 		}
 		pinned := pinnedByRoom[id]
+		// ThreadCount is derived, never stored: a /sync replay or history
+		// page can add replies out of order, and a cached count would drift.
+		threadCounts := make(map[string]int, 8)
+		for _, m := range rows {
+			if m.ThreadRoot != "" {
+				threadCounts[m.ThreadRoot]++
+			}
+		}
 		for i := range rows {
 			if a := rows[i].Attachment; a != nil {
 				clone := *a
@@ -159,6 +176,7 @@ func (s *Store) Snapshot() State {
 			}
 			rows[i].Edits = append([]string(nil), rows[i].Edits...)
 			rows[i].Pinned = pinned[rows[i].ID]
+			rows[i].ThreadCount = threadCounts[rows[i].ID]
 			rows[i].ReadBy = append([]string(nil), byEvent[rows[i].ID]...)
 			sort.Strings(rows[i].ReadBy)
 		}
@@ -398,6 +416,7 @@ func (s *Store) applyStateEvent(r *Room, names map[string]string, ev Event) {
 		}
 	case "m.room.join_rules":
 		r.JoinRule = ev.stringField("join_rule")
+		r.AllowedSpaces = allowedRoomIDs(ev.Content["allowed"])
 	case "m.room.history_visibility":
 		r.HistoryVisibility = ev.stringField("history_visibility")
 	case "m.room.guest_access":
@@ -461,6 +480,24 @@ func stringList(v any) []string {
 	for _, item := range items {
 		if s, ok := item.(string); ok && s != "" {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// allowedRoomIDs reads the array of {"room_id": ...} objects used by the
+// restricted and knock_restricted join rules.
+func allowedRoomIDs(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := m["room_id"].(string)
+		if id != "" {
+			out = append(out, id)
 		}
 	}
 	return out
@@ -605,10 +642,35 @@ func eventMessage(ev Event, names map[string]string, self string) (Message, bool
 	default:
 		return m, false
 	}
+	if ev.Type == "m.room.message" {
+		if rel := ParseRelation(ev.Content); rel.Type == relThread && rel.EventID != "" {
+			m.ThreadRoot = rel.EventID
+			m.ReplyTo = rel.InReplyTo
+			m.Body = stripReplyFallback(m.Body)
+		}
+	}
 	if strings.TrimSpace(m.Body) == "" && m.Attachment == nil {
 		return m, false
 	}
 	return m, true
+}
+
+// stripReplyFallback removes the "> " quoted lines and the following blank
+// line that Matrix requires on fallback bodies. Our renderer shows the real
+// relation, so leaving the quote would duplicate the text.
+func stripReplyFallback(body string) string {
+	lines := strings.Split(body, "\n")
+	i := 0
+	for i < len(lines) && strings.HasPrefix(lines[i], "> ") {
+		i++
+	}
+	if i == 0 {
+		return body
+	}
+	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+		i++
+	}
+	return strings.Join(lines[i:], "\n")
 }
 
 func joinRuleLabel(rule string) string {

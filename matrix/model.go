@@ -42,6 +42,7 @@ type Room struct {
 	// homeserver that would only answer M_FORBIDDEN.
 	Power             PowerLevels
 	JoinRule          string
+	AllowedSpaces     []string // join_rule=restricted: spaces whose members may join
 	HistoryVisibility string
 	GuestAccess       string
 	CanonicalAlias    string
@@ -228,6 +229,10 @@ type Message struct {
 	Edits []string
 	// ReadBy lists users whose m.read receipt points at this row.
 	ReadBy []string
+	// ThreadRoot is set on thread replies; ThreadCount is derived on the root
+	// message in every snapshot so the UI can show a "N 条回复" affordance.
+	ThreadRoot  string
+	ThreadCount int
 }
 
 // ReactionKeys returns annotation keys in a stable order for rendering.

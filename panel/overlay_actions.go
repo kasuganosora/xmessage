@@ -12,6 +12,8 @@ import (
 
 func (c *Controller) rowsFor(kind int) []overlayRow {
 	switch kind {
+	case ovMenu:
+		return c.menuRows
 	case ovSearch:
 		return c.searchRows(c.ovInput)
 	case ovRooms:
@@ -24,7 +26,8 @@ func (c *Controller) rowsFor(kind int) []overlayRow {
 			{Key: "room:settings", Label: "房间设置", Sub: "权限、加入方式、别名、目录、升级等"},
 			{Key: "room:join", Label: "加入房间", Sub: "输入框里填房间 ID 或别名"},
 			{Key: "room:knock", Label: "申请加入房间", Sub: "输入框里填房间 ID 或别名（knock）"},
-			{Key: "room:public", Label: "浏览公开房间", Sub: "输入框可填搜索关键词（可留空）"},
+			{Key: "room:public", Label: "浏览公开房间", Sub: "输入框可填关键词，或 server=example.org 关键词"},
+			{Key: "room:sendpath", Label: "粘贴文件路径发送", Sub: "输入框填本地路径或 file:// URL，留空则读剪贴板"},
 			{Key: "room:invite", Label: "邀请成员", Sub: "输入框里填 @user:server"},
 			{Key: "room:members", Label: "查看成员", Sub: "点击成员可查看资料、移出或封禁"},
 			{Key: "room:rename", Label: "修改房间名", Sub: "输入框里填新名字"},
@@ -43,6 +46,8 @@ func (c *Controller) rowsFor(kind int) []overlayRow {
 		return c.accountRows()
 	case ovCrypto:
 		return c.cryptoRows()
+	case ovSettings:
+		return c.appSettingsRows()
 	}
 	return nil
 }
@@ -83,6 +88,12 @@ func (c *Controller) openContextMenu(m matrix.Message, x, y float32) {
 	}
 	if m.Attachment != nil {
 		rows = append(rows, overlayRow{Key: "msg:open", Label: "打开 / 保存附件"})
+		if playableAttachment(m.Attachment) {
+			rows = append(rows, overlayRow{Key: "msg:play", Label: "用系统播放器播放", Sub: "下载后交给系统音视频播放器"})
+		}
+		if m.Pending && c.uploadActive() {
+			rows = append(rows, overlayRow{Key: "msg:cancelupload", Label: "取消上传", Sub: "停止当前附件的上传"})
+		}
 	}
 	if m.Mine && !m.Pending {
 		rows = append(rows, overlayRow{Key: "msg:edit", Label: "编辑"}, overlayRow{Key: "msg:redact", Label: "撤回"})
@@ -96,10 +107,23 @@ func (c *Controller) openContextMenu(m matrix.Message, x, y float32) {
 		if m.Edited {
 			rows = append(rows, overlayRow{Key: "msg:history", Label: "查看编辑历史"})
 		}
+		if len(m.ReadBy) > 0 {
+			rows = append(rows, overlayRow{
+				Key: "msg:readby", Label: "已读成员 · " + itoa(len(m.ReadBy)),
+				Sub: "查看谁读到了这条消息"})
+		}
+		thread := "开启话题 / 回复话题"
+		if m.ThreadCount > 0 {
+			thread = "查看话题 · " + itoa(m.ThreadCount) + " 条回复"
+		}
 		rows = append(rows,
+			overlayRow{Key: "msg:thread", Label: thread},
 			overlayRow{Key: "msg:context", Label: "载入附近消息"},
 			overlayRow{Key: "msg:report", Label: "举报消息"})
 	}
+	// rowsFor(ovMenu) reads this before openOverlay computes the menu height,
+	// so the bounds and the drawn rows always come from the same slice.
+	c.menuRows = rows
 	c.openOverlay(ovMenu, "")
 }
 
@@ -269,8 +293,12 @@ func (c *Controller) roomAction(action, value string) {
 				c.closeOverlay()
 			}
 		}()
+	case "sendpath":
+		c.sendPath(trimmed)
+		c.closeOverlay()
 	case "public":
-		c.showPublicRooms(trimmed, "")
+		server, search := parseDirectoryInput(trimmed)
+		c.showPublicRooms(search, "", server)
 	case "invite":
 		if trimmed == "" {
 			c.showToast("先填写用户 ID")
@@ -300,6 +328,12 @@ func (c *Controller) messageAction(action string) {
 	m := c.menuMsg
 	c.closeOverlay()
 	switch action {
+	case "cancelupload":
+		c.cancelUpload()
+	case "play":
+		c.playAttachment(m)
+	case "thread":
+		c.openThread(m)
 	case "reply":
 		c.replyTo = &m
 		c.editID = ""

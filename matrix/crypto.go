@@ -27,10 +27,11 @@ import (
 //
 // The goolm backend is pure Go, so no libolm/cgo is needed on any platform.
 type Crypto struct {
-	machine *crypto.OlmMachine
-	client  *mautrix.Client
-	store   *fileStore
-	path    string
+	machine      *crypto.OlmMachine
+	client       *mautrix.Client
+	store        *fileStore
+	path         string
+	verification *VerificationManager
 
 	mu          sync.RWMutex
 	rooms       map[id.RoomID]bool
@@ -125,6 +126,13 @@ func NewCrypto(ctx context.Context, c *Client, s *Store, deviceID, statePath str
 	if err := cr.machine.FlushStore(ctx); err != nil {
 		return nil, err
 	}
+	// Interactive SAS uses the same /sync bytes: the helper receives events
+	// through a mautrix DefaultSyncer that our loop feeds explicitly.
+	vm, err := newVerificationManager(ctx, mc, cr.machine, s.SignalChanged, cr.ensureCrossSigningKeys)
+	if err != nil {
+		return nil, err
+	}
+	cr.verification = vm
 	s.SetDecryptor(cr.Decrypt)
 	return cr, nil
 }
@@ -149,6 +157,7 @@ func (cr *Crypto) ProcessSync(ctx context.Context, resp *SyncResponse, since str
 		return
 	}
 	cr.machine.ProcessSyncResponse(ctx, &full, since)
+	cr.verification.Dispatch(ctx, &full, since)
 	_ = cr.machine.FlushStore(ctx)
 }
 
@@ -339,4 +348,18 @@ func (cr *Crypto) roomUsers(roomID id.RoomID) []id.UserID {
 		out = append(out, u)
 	}
 	return out
+}
+
+// ensureCrossSigningKeys loads the private cross-signing keys from SSSS when
+// the user has imported a recovery key this session. Cross-user SAS signs the
+// peer's master key at the final step, which needs the user-signing key; if
+// it is missing the helper would cancel with an opaque error.
+func (cr *Crypto) ensureCrossSigningKeys(ctx context.Context) {
+	cr.mu.RLock()
+	key := cr.recoveryKey
+	cr.mu.RUnlock()
+	if key == "" || cr.machine.CrossSigningKeys != nil {
+		return
+	}
+	_ = cr.machine.VerifyWithRecoveryKey(ctx, key)
 }

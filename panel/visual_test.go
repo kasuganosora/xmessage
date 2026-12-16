@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	ui "github.com/kasuganosora/ui"
 	"github.com/kasuganosora/ui/core"
@@ -19,6 +20,11 @@ import (
 
 	"matrix-client/matrix"
 )
+
+// visualNow pins both the demo data clock and the relative-label clock. Every
+// timestamp drawn into a golden screenshot is then derived from a fixed
+// instant instead of time.Now(), so repeated runs produce identical PNGs.
+var visualNow = time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
 
 // visualEnv is an off-screen window + real Metal/GL backend + real font
 // engine. It renders exactly the widget tree the application builds, so the
@@ -43,6 +49,7 @@ func newVisualEnv(t *testing.T, width, height int) *visualEnv {
 // newVisualEnvWith mirrors ui.NewApp's font pipeline, including FontSDF.
 func newVisualEnvWith(t *testing.T, width, height int, sdf bool) *visualEnv {
 	t.Helper()
+	labelNow = func() time.Time { return visualNow }
 	plat := ui.NewPlatform()
 	if err := plat.Init(); err != nil {
 		t.Fatalf("platform init: %v", err)
@@ -113,6 +120,7 @@ func newVisualEnvWith(t *testing.T, width, height int, sdf bool) *visualEnv {
 }
 
 func (e *visualEnv) close() {
+	labelNow = time.Now
 	e.textRenderer.Destroy()
 	e.backend.Destroy()
 	e.win.Destroy()
@@ -155,7 +163,7 @@ func (e *visualEnv) screenshot(t *testing.T, name string) (string, *image.RGBA) 
 func (e *visualEnv) build(t *testing.T) (widget.Widget, *Controller, *matrix.Store) {
 	t.Helper()
 	store := matrix.NewStore()
-	matrix.LoadDemo(store, "@me:example.org")
+	matrix.LoadDemoAt(store, "@me:example.org", visualNow)
 	root := widget.NewDiv(e.tree, e.cfg)
 	e.tree.AppendChild(e.tree.Root(), root.ElementID())
 	ctl := NewFrom(e.tree, e.cfg, root, store, nil, true, nil)

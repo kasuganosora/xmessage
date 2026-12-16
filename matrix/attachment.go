@@ -47,6 +47,14 @@ func GuessMimeType(filename string, data []byte) string {
 // When the room is encrypted the crypto layer prepares an encrypted file
 // and an m.room.encrypted event instead of a plaintext media event.
 func (s *Session) SendAttachment(ctx context.Context, roomID, path string) error {
+	return s.SendAttachmentWithProgress(ctx, roomID, path, nil)
+}
+
+// SendAttachmentWithProgress is the cancellable counterpart of SendAttachment.
+// The caller owns the context; cancel() stops an in-flight upload and the
+// optimistic row is marked failed so the UI can offer a retry.
+func (s *Session) SendAttachmentWithProgress(ctx context.Context, roomID, path string,
+	onProgress func(sent, total int64)) error {
 	if s.Client == nil {
 		return fmt.Errorf("未连接 homeserver（当前为演示模式）")
 	}
@@ -76,7 +84,7 @@ func (s *Session) SendAttachment(ctx context.Context, roomID, path string) error
 	if s.crypto != nil && s.crypto.RoomEncrypted(roomID) {
 		content, err := s.crypto.EncryptAttachment(ctx, roomID, filename, mimeType, kind, data,
 			func(name, contentType string, bytes []byte) (string, error) {
-				return s.Client.Upload(ctx, name, contentType, bytes)
+				return s.Client.UploadWithProgress(ctx, name, contentType, bytes, onProgress)
 			}, preview)
 		if err != nil {
 			return fail(fmt.Errorf("加密附件失败: %w", err))
@@ -89,7 +97,7 @@ func (s *Session) SendAttachment(ctx context.Context, roomID, path string) error
 		return nil
 	}
 
-	uri, err := s.Client.Upload(ctx, filename, mimeType, data)
+	uri, err := s.Client.UploadWithProgress(ctx, filename, mimeType, data, onProgress)
 	if err != nil {
 		return fail(fmt.Errorf("上传附件失败: %w", err))
 	}

@@ -9,7 +9,12 @@ import (
 // through the same ApplySync path as a real homeserver, so the layout, unread
 // badges, date separators and bubble groups are exercised without credentials.
 func LoadDemo(s *Store, self string) {
-	now := time.Now()
+	LoadDemoAt(s, self, time.Now())
+}
+
+// LoadDemoAt is LoadDemo with an explicit clock, so visual golden screenshots
+// can be reproduced without the message timestamps drifting every run.
+func LoadDemoAt(s *Store, self string, now time.Time) {
 	base := now.Add(-26 * time.Hour).UnixMilli()
 	at := func(hours float64) int64 { return base + int64(hours*float64(time.Hour/time.Millisecond)) }
 
