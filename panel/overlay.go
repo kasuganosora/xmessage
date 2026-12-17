@@ -42,6 +42,10 @@ const (
 // fixed height, so rows beyond the first page need explicit paging.
 const overlayRowsPerPage = 6
 
+// settingsRowsPerPage is larger: the settings sheet has a tall account card
+// and a short footer, and Telegram groups its rows into visible sections.
+const settingsRowsPerPage = 7
+
 type overlayRow struct {
 	Key   string
 	Label string
@@ -195,7 +199,7 @@ func (c *Controller) overlayRowRect(b uimath.Rect, i int) uimath.Rect {
 	case ovMenu:
 		return uimath.NewRect(b.X+8, b.Y+8+float32(i)*menuItemH, b.Width-16, menuItemH)
 	case ovSettings:
-		return uimath.NewRect(b.X+12, b.Y+216+float32(i)*46, b.Width-24, 44)
+		return uimath.NewRect(b.X+12, b.Y+216+float32(i)*42, b.Width-24, 40)
 	}
 	return uimath.NewRect(b.X+16, b.Y+rowTop+float32(i)*rowH, b.Width-32, rowH-4)
 }
@@ -213,7 +217,13 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 		return
 	}
 	b := c.overlayBounds(c.width, c.height)
-	p.rect(uimath.NewRect(0, 0, c.width, c.height), light.scrim, 0, zBack)
+	// Telegram's modals blur the chat behind them, then lay a dark scrim on
+	// top. DrawBlur samples the framebuffer that has been painted so far.
+	p.buf.DrawBlur(render.BlurCmd{
+		Bounds: uimath.NewRect(0, 0, c.width, c.height),
+		Radius: 18,
+		Tint:   light.scrim,
+	}, zBack, 1)
 	if c.ovKind == ovMainMenu {
 		c.drawMainMenu(p, b)
 		return
@@ -314,7 +324,11 @@ func (c *Controller) overlayPages() int {
 		c.ovKind == ovMainMenu || c.ovKind == ovInfo {
 		return 1
 	}
-	return (len(c.ovRows) + overlayRowsPerPage - 1) / overlayRowsPerPage
+	per := overlayRowsPerPage
+	if c.ovKind == ovSettings {
+		per = settingsRowsPerPage
+	}
+	return (len(c.ovRows) + per - 1) / per
 }
 
 // visibleOverlayRows is the current page of a generic result sheet.
@@ -322,11 +336,15 @@ func (c *Controller) visibleOverlayRows() []overlayRow {
 	if c.ovKind == ovMenu {
 		return c.ovRows
 	}
-	start := c.ovPage * overlayRowsPerPage
+	per := overlayRowsPerPage
+	if c.ovKind == ovSettings {
+		per = settingsRowsPerPage
+	}
+	start := c.ovPage * per
 	if start >= len(c.ovRows) {
 		return nil
 	}
-	end := start + overlayRowsPerPage
+	end := start + per
 	if end > len(c.ovRows) {
 		end = len(c.ovRows)
 	}

@@ -31,18 +31,18 @@ func (c *Controller) infoMemberRect(b uimath.Rect, i int) uimath.Rect {
 
 func (c *Controller) infoTiles() []struct{ label, icon, key string } {
 	return []struct{ label, icon, key string }{
-		{label: "免打扰", icon: "chats", key: "mute"},
-		{label: "管理", icon: "settings", key: "manage"},
-		{label: "加密", icon: "rooms", key: "crypto"},
-		{label: "更多", icon: "search", key: "more"},
+		{label: "免打扰", icon: "mute", key: "mute"},
+		{label: "管理", icon: "manage", key: "manage"},
+		{label: "加密", icon: "crypto", key: "crypto"},
+		{label: "更多", icon: "moreTile", key: "more"},
 	}
 }
 
-func (c *Controller) infoRows(r matrix.Room) []struct{ label, value, key string } {
-	return []struct{ label, value, key string }{
-		{label: "成员", value: itoa(r.Members) + " 位成员", key: "rooms"},
-		{label: "置顶消息", value: itoa(len(r.PinnedEvents)) + " 条", key: "pins"},
-		{label: "房间设置", value: joinRuleText(r.JoinRule), key: "settings"},
+func (c *Controller) infoRows(r matrix.Room) []struct{ label, value, key, icon string } {
+	return []struct{ label, value, key, icon string }{
+		{label: "成员", value: itoa(r.Members) + " 位成员", key: "rooms", icon: "members"},
+		{label: "置顶消息", value: itoa(len(r.PinnedEvents)) + " 条", key: "pins", icon: "pins"},
+		{label: "房间设置", value: joinRuleText(r.JoinRule), key: "settings", icon: "settings"},
 	}
 }
 
@@ -92,20 +92,22 @@ func (c *Controller) drawInfoPanel(p *painter, b uimath.Rect) {
 	p.text(sub, b.X+(b.Width-sw)/2, b.Y+154, 11, 0, light.secondary, zText)
 	for i, tile := range c.infoTiles() {
 		t := c.infoTileRect(b, i)
-		p.rect(t, light.hover, 8, zFill)
-		drawRailIcon(p, tile.icon, t.X+(t.Width-24)/2, t.Y+8, light.link, light.hover)
+		p.rect(t, light.rail, 10, zFill)
+		p.border(t, light.line, 1, 10, zFill)
+		drawRailIcon(p, tile.icon, t.X+(t.Width-24)/2, t.Y+8, light.link, light.rail)
 		lw := p.measure(tile.label, 9.5)
 		p.text(tile.label, t.X+(t.Width-lw)/2, t.Y+38, 9.5, t.Width, light.text, zText)
 	}
 	p.rect(uimath.NewRect(b.X+16, b.Y+260, b.Width-32, 1), light.line, 0, zFill)
 	for i, row := range c.infoRows(r) {
 		rr := c.infoRowRect(b, i)
-		drawRailIcon(p, "rooms", rr.X+8, rr.Y+9, light.secondary, light.modal)
+		drawRailIcon(p, row.icon, rr.X+8, rr.Y+9, light.secondary, light.modal)
 		p.text(row.label, rr.X+48, rr.Y+12, 12, rr.Width-140, light.text, zText)
 		p.text(p.truncate(row.value, 10, 90), rr.X+rr.Width-96, rr.Y+13, 10, 90, light.secondary, zText)
 	}
 	p.rect(uimath.NewRect(b.X+16, b.Y+410, b.Width-32, 1), light.line, 0, zFill)
 	p.text(itoa(r.Members)+" MEMBERS", b.X+24, b.Y+420, 10, b.Width-48, light.secondary, zText)
+	drawRailIcon(p, "add", b.X+b.Width-40, b.Y+412, light.secondary, light.modal)
 	for i, m := range c.infoMembers(r) {
 		mr := c.infoMemberRect(b, i)
 		if mr.Y+mr.Height > b.Y+b.Height-12 {

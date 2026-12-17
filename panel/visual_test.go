@@ -304,8 +304,27 @@ func TestVisualMainMenuDrawer(t *testing.T) {
 		scale = 1
 	}
 	b := ctl.overlayBounds(ctl.width, ctl.height)
-	if ratio := paintedRatio(img, scale, light.modal, 20, 100, int(b.Width)-20, 500); ratio < 0.05 {
+	// Telegram's menu uses thin stroked icons, so the painted area is
+	// naturally lower than when the rail glyphs were solid rectangles.
+	if ratio := paintedRatio(img, scale, light.modal, 20, 100, int(b.Width)-20, 500); ratio < 0.035 {
 		t.Errorf("main menu drawer looks empty: %.3f", ratio)
+	}
+	// Path strokes must stay inside the drawer: DrawPath once gave them
+	// zOrder+1, which made the rail's first icon paint on top of this menu.
+	mr, mg, mb := int(light.muted.R*255), int(light.muted.G*255), int(light.muted.B*255)
+	distance := func(a, b int) int {
+		if a < b {
+			return b - a
+		}
+		return a - b
+	}
+	for py := 84; py < 112; py++ {
+		for px := 20; px < 48; px++ {
+			c := img.RGBAAt(px*scale, py*scale)
+			if distance(int(c.R), mr)+distance(int(c.G), mg)+distance(int(c.B), mb) < 30 {
+				t.Fatalf("rail icon leaked above the menu at (%d,%d)", px, py)
+			}
+		}
 	}
 }
 

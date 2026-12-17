@@ -8,7 +8,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"math"
 	"os"
 	"strings"
 
@@ -24,11 +23,36 @@ const maxTextures = 64
 // are decoded and uploaded on the render thread: the library's Backend is
 // only safe to use during Draw, exactly like its Avatar widget.
 func (c *Controller) drawMediaCard(p *painter, a *matrix.Attachment,
-	x, y, w, metaTop float32) {
+	x, y, w, h, metaTop float32) {
 	if a == nil || w <= 0 {
 		return
 	}
-	h := float32(mediaCardH)
+	if isImageAttachment(a) {
+		// Telegram shows m.image as an inline photo, not a file row. The
+		// GPU corner mask keeps the thumbnail rounded like the bubble.
+		if y+h > metaTop-2 {
+			h = metaTop - 2 - y
+		}
+		if h < 24 {
+			return
+		}
+		p.rect(uimath.NewRect(x, y, w, h), light.mediaCard, 10, zFill)
+		if tex := c.thumbnailTexture(p, a); tex != render.InvalidTexture {
+			p.buf.DrawImage(render.ImageCmd{
+				Tint:    uimath.ColorWhite,
+				Texture: tex,
+				DstRect: uimath.NewRect(x+3, y+3, w-6, h-6),
+				SrcRect: uimath.NewRect(0, 0, 1, 1),
+				Corners: uimath.CornersAll(8),
+			}, zText, 1)
+		} else {
+			p.text("[图片]", x+12, y+h/2-8, 11, 0, light.secondary, zText)
+		}
+		return
+	}
+	if h > float32(mediaCardH) {
+		h = float32(mediaCardH)
+	}
 	if y+h > metaTop-2 {
 		h = metaTop - 2 - y
 	}
@@ -144,12 +168,6 @@ func (c *Controller) textureForURI(p *painter, key string, a *matrix.Attachment,
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, decoded.Bounds().Dx(), decoded.Bounds().Dy()))
 	draw.Draw(rgba, rgba.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
-	// The image pipeline ignores ImageCmd.Corners, so avatars are masked in
-	// the decoded pixels instead. Premultiplying RGB too avoids a dark fringe
-	// at the antialiased edge when the backend blends with its background.
-	if strings.HasPrefix(key, "avatar:") {
-		maskCircle(rgba)
-	}
 	tex, err := p.cfg.Backend.CreateTexture(render.TextureDesc{
 		Width: rgba.Bounds().Dx(), Height: rgba.Bounds().Dy(),
 		Format: render.TextureFormatRGBA8, Filter: render.TextureFilterLinear,
@@ -279,40 +297,4 @@ func (c *Controller) downloadAttachment(m matrix.Message) {
 		}
 		c.toastAsync("已保存：" + path)
 	}()
-}
-
-// maskCircle fades the pixels outside a centred circle to transparent with a
-// one-pixel antialiased edge. It is applied to avatar textures only; message
-// thumbnails keep their rectangular shape.
-func maskCircle(img *image.RGBA) {
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	if w <= 0 || h <= 0 {
-		return
-	}
-	cx, cy := float64(w)/2, float64(h)/2
-	r := cx
-	if cy < r {
-		r = cy
-	}
-	if r <= 0 {
-		return
-	}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			dx := (float64(x) + 0.5 - cx) / r
-			dy := (float64(y) + 0.5 - cy) / r
-			d := math.Sqrt(dx*dx + dy*dy)
-			coverage := (1 - d) * r
-			if coverage >= 1 {
-				continue
-			}
-			if coverage < 0 {
-				coverage = 0
-			}
-			i := img.PixOffset(x, y)
-			for ch := 0; ch < 4; ch++ {
-				img.Pix[i+ch] = uint8(float64(img.Pix[i+ch]) * coverage)
-			}
-		}
-	}
 }

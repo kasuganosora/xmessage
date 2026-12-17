@@ -17,6 +17,8 @@ const (
 	dateChipH       = 26
 	mediaCardH      = 56
 	mediaCardW      = 230
+	mediaImageW     = 280
+	mediaImageH     = 180
 	thumbSize       = 48
 	inlineImageW    = 148
 	inlineImageH    = 88
@@ -34,6 +36,7 @@ type convBlock struct {
 	bubbleW      float32
 	bubbleH      float32
 	media        bool
+	mediaH       float32
 	quote        []string
 	reactions    []string
 	inline       []matrix.Attachment // mxc:// images from formatted_body
@@ -74,7 +77,7 @@ func inlineImageRects(p *painter, b *convBlock, bx, by float32) []uimath.Rect {
 	}
 	y := by + 7 + quoteH + float32(len(b.lines))*p.lineHeight(msgFontSize)
 	if b.media {
-		y += mediaCardH + 6
+		y += b.mediaH
 	}
 	out := make([]uimath.Rect, 0, len(b.inline))
 	for range b.inline {
@@ -137,22 +140,31 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 					widest = w
 				}
 			}
-			meta := clockTime(m.TS)
+			// Keep the width calculation in lockstep with drawBubble:
+			// the double-check is vector geometry with a 17px reserve,
+			// while pending / failed states append a glyph to the clock.
+			clock := clockTime(m.TS)
 			if m.Pinned {
-				meta = "置顶 · " + meta
+				clock = "置顶 · " + clock
 			}
 			if m.Edited {
-				meta = "已编辑 · " + meta
+				clock = "已编辑 · " + clock
 			}
-			if m.Mine {
-				meta += "  ✓✓"
+			showChecks := m.Mine && !m.Pending && !m.Failed
+			if m.Pending {
+				clock += "  ⋯"
+			} else if m.Failed {
+				clock += "  !"
 			}
 			for _, line := range b.quote {
 				if w := p.measure(line, 10); w > widest {
 					widest = w
 				}
 			}
-			metaW := p.measure(meta, 10) + 8
+			metaW := p.measure(clock, 10) + 8
+			if showChecks {
+				metaW += 17
+			}
 			if len(m.ReadBy) > 0 {
 				metaW += p.measure("已读 "+itoa(len(m.ReadBy)), 10) + 16
 			}
@@ -165,8 +177,16 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			}
 			if m.Attachment != nil {
 				b.media = true
-				if b.bubbleW < mediaCardW {
-					b.bubbleW = mediaCardW
+				if isImageAttachment(m.Attachment) {
+					b.mediaH = mediaImageH + 6
+					if b.bubbleW < mediaImageW {
+						b.bubbleW = mediaImageW
+					}
+				} else {
+					b.mediaH = mediaCardH + 6
+					if b.bubbleW < mediaCardW {
+						b.bubbleW = mediaCardW
+					}
 				}
 			}
 			b.bubbleH = float32(len(b.lines))*p.lineHeight(msgFontSize) + 12 + 15
@@ -177,7 +197,7 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 				b.bubbleH += float32(len(b.quote))*p.lineHeight(10) + 8
 			}
 			if b.media {
-				b.bubbleH += mediaCardH + 6
+				b.bubbleH += b.mediaH
 			}
 			if len(b.inline) > 0 {
 				if b.bubbleW < inlineImageW+22 {
@@ -192,8 +212,10 @@ func (c *Controller) conversationBlocks(p *painter, width float32) ([]convBlock,
 			if m.Sender == lastSender && m.TS-lastTS < 5*60*1000 && m.TS >= lastTS {
 				gap = 3
 			} else if !m.Mine && !c.isDirect() {
+				// The sender name sits inside the bubble, like Telegram's
+				// group messages, so the bubble grows instead of the gap.
 				b.showAuthor = true
-				b.h += 16
+				b.bubbleH += 16
 			}
 			b.h += b.bubbleH + gap
 		}
@@ -285,25 +307,15 @@ func (c *Controller) drawChatHeader(p *painter, b uimath.Rect) {
 	p.text(c.roomSubtitle(r), tx, b.Y+33, 11, b.Width-160, light.secondary, zText)
 	for i, kind := range []string{"search", "panel", "more"} {
 		btn := c.headerButtonRect(i)
-		p.rect(btn, light.hover, 8, zFill)
-		drawHeaderIcon(p, kind, btn.X+10, btn.Y+7, light.secondary, light.hover)
+		// Telegram's title bar icons sit directly on the window background;
+		// a pill behind each one would read as three extra buttons.
+		drawHeaderIcon(p, kind, btn.X+10, btn.Y+7, light.secondary, light.page)
 	}
 }
 
 func drawHeaderIcon(p *painter, kind string, x, y float32, fg, bg uimath.Color) {
-	switch kind {
-	case "search":
-		p.rect(uimath.NewRect(x+1, y+1, 12, 12), fg, 6, zFill)
-		p.rect(uimath.NewRect(x+4, y+4, 6, 6), bg, 3, zFill)
-		p.rect(uimath.NewRect(x+12, y+12, 6, 2), fg, 1, zFill)
-	case "panel":
-		p.rect(uimath.NewRect(x+1, y+1, 15, 15), fg, 3, zFill)
-		p.rect(uimath.NewRect(x+4, y+4, 7, 9), bg, 1, zFill)
-	case "more":
-		for _, dy := range []float32{1, 7, 13} {
-			p.rect(uimath.NewRect(x+7, y+dy, 3, 3), fg, 1.5, zFill)
-		}
-	}
+	_ = bg
+	drawLinearIcon(p, kind, x-1, y-1, 18, fg)
 }
 
 func (c *Controller) roomSubtitle(r matrix.Room) string {
@@ -360,21 +372,30 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		bx = x + width - 16 - b.bubbleW
 	}
 	by := y
+	authorH := float32(0)
+	if b.showAuthor {
+		authorH = 16
+	}
+	p.rect(uimath.NewRect(bx, by, b.bubbleW, b.bubbleH), bg, bubbleRadius, zFill)
 	if b.showAuthor {
 		name := m.SenderName
 		if name == "" {
 			name = matrix.SenderLabel(m.Sender, nil)
 		}
-		p.text(name, bx+2, by, 11, b.bubbleW-4, avatarColor(m.Sender), zText)
-		by += 16
+		p.text(name, bx+11, by+6, 11, b.bubbleW-22, avatarColor(m.Sender), zText)
 	}
-	p.rect(uimath.NewRect(bx, by, b.bubbleW, b.bubbleH), bg, bubbleRadius, zFill)
-	// A small tail makes the incoming side read as a chat bubble rather than
-	// a card, without needing a custom path primitive.
+	contentY := by + authorH
+	// Telegram's bubble tail is a real triangle at the bottom corner. The
+	// library's CmdTriangles makes it sharp without a rounded-rect hack.
+	baseY := by + b.bubbleH
 	if !m.Mine {
-		p.rect(uimath.NewRect(bx-4, by+b.bubbleH-14, 10, 10), bg, 5, zFill)
+		p.triangle(uimath.NewVec2(bx+2, baseY-11),
+			uimath.NewVec2(bx-8, baseY+7),
+			uimath.NewVec2(bx+12, baseY+5), bg, zFill)
 	} else {
-		p.rect(uimath.NewRect(bx+b.bubbleW-6, by+b.bubbleH-14, 10, 10), bg, 5, zFill)
+		p.triangle(uimath.NewVec2(bx+b.bubbleW-12, baseY-5),
+			uimath.NewVec2(bx+b.bubbleW+9, baseY+7),
+			uimath.NewVec2(bx+b.bubbleW-2, baseY-11), bg, zFill)
 	}
 	lh := p.lineHeight(msgFontSize)
 	quoteH := float32(0)
@@ -384,15 +405,15 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		if m.Mine {
 			quoteBG = light.quoteOut
 		}
-		p.rect(uimath.NewRect(bx+8, by+6, b.bubbleW-16, quoteH-4), quoteBG, 6, zFill)
+		p.rect(uimath.NewRect(bx+8, contentY+6, b.bubbleW-16, quoteH-4), quoteBG, 6, zFill)
 		for i, line := range b.quote {
-			p.text(line, bx+13, by+8+float32(i)*p.lineHeight(10), 10, b.bubbleW-26,
+			p.text(line, bx+13, contentY+8+float32(i)*p.lineHeight(10), 10, b.bubbleW-26,
 				quoteBGText(m.Mine), zText)
 		}
 	}
 	for i := range b.lines {
 		lx := bx + 11
-		ly := by + 7 + quoteH + float32(i)*lh
+		ly := contentY + 7 + quoteH + float32(i)*lh
 		runs := b.runs[i]
 		if len(runs) == 0 {
 			runs = []styledRun{{Text: b.lines[i]}}
@@ -418,9 +439,10 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	}
 	metaTop := by + b.bubbleH - 18
 	if b.media {
-		c.drawMediaCard(p, m.Attachment, bx+11, by+7+quoteH+float32(len(b.lines))*lh, b.bubbleW-22, metaTop)
+		c.drawMediaCard(p, m.Attachment, bx+11, contentY+7+quoteH+float32(len(b.lines))*lh,
+			b.bubbleW-22, b.mediaH-6, metaTop)
 	}
-	for i, r := range inlineImageRects(p, b, bx, by) {
+	for i, r := range inlineImageRects(p, b, bx, contentY) {
 		p.rect(r, light.mediaCard, 8, zFill)
 		a := b.inline[i]
 		if tex := c.thumbnailTexture(p, &a); tex != render.InvalidTexture {
@@ -466,15 +488,30 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	if m.Edited {
 		clock = "已编辑 · " + clock
 	}
+	showChecks := m.Mine && !m.Pending && !m.Failed
 	if m.Pending {
 		clock += "  ⋯"
 	} else if m.Failed {
 		clock += "  !"
-	} else if m.Mine {
-		clock += "  ✓✓"
+	}
+	checkW := float32(0)
+	if showChecks {
+		checkW = 17
 	}
 	cw := p.measure(clock, 10)
-	p.text(clock, bx+b.bubbleW-11-cw, metaTop, 10, 0, meta, zText)
+	p.text(clock, bx+b.bubbleW-11-checkW-cw, metaTop, 10, 0, meta, zText)
+	if showChecks {
+		// Vector double-check, like Telegram's read receipt.
+		cx := bx + b.bubbleW - 11 - 14
+		for k := 0; k < 2; k++ {
+			ox := cx + float32(k)*6
+			p.polyline([]uimath.Vec2{
+				{X: ox, Y: metaTop + 4},
+				{X: ox + 3, Y: metaTop + 7},
+				{X: ox + 9, Y: metaTop},
+			}, 1.6, light.link, zText)
+		}
+	}
 	if m.Failed {
 		p.rect(uimath.NewRect(bx-12, by+b.bubbleH-20, 8, 8), light.badge, 4, zFill)
 	}
@@ -547,7 +584,7 @@ func (c *Controller) hitInlineImage(x, y float32) string {
 		if blk.msg != nil && len(blk.inline) > 0 {
 			by := cy
 			if blk.showAuthor {
-				by += 16
+				by += 16 // sender name lives inside the bubble now
 			}
 			bx := c.frame.leftW + 16
 			if blk.msg.Mine {

@@ -67,6 +67,50 @@ func (p *painter) rect(r uimath.Rect, color uimath.Color, radius float32, z int3
 	}, z, 1)
 }
 
+// triangle draws real geometry through the library's CmdTriangles command.
+// It is used for Telegram's curved bubble tails, which a rounded rect cannot
+// express.
+func (p *painter) triangle(a, b, c uimath.Vec2, color uimath.Color, z int32) {
+	if color.IsTransparent() {
+		return
+	}
+	p.buf.DrawTriangles([]render.TriangleVertex{
+		{X: a.X, Y: a.Y, R: color.R, G: color.G, B: color.B, A: color.A},
+		{X: b.X, Y: b.Y, R: color.R, G: color.G, B: color.B, A: color.A},
+		{X: c.X, Y: c.Y, R: color.R, G: color.G, B: color.B, A: color.A},
+	}, z, 1)
+}
+
+// polyline strokes an arbitrary polyline as rotated quads. Unlike the old
+// axis-aligned rect fallback, diagonal segments keep their true direction.
+func (p *painter) polyline(pts []uimath.Vec2, width float32, color uimath.Color, z int32) {
+	if len(pts) < 2 || width <= 0 || color.IsTransparent() {
+		return
+	}
+	path := render.NewPath()
+	path.MoveTo(pts[0].X, pts[0].Y)
+	for _, pt := range pts[1:] {
+		path.LineTo(pt.X, pt.Y)
+	}
+	p.buf.DrawPath(path, color, width, uimath.Color{}, z, 1)
+}
+
+// polygon fills a closed path with the library's ear-clipping triangulator.
+// Telegram's selected rail glyphs and paper-plane icon are solid shapes,
+// which a stroked polyline cannot express.
+func (p *painter) polygon(pts []uimath.Vec2, color uimath.Color, z int32) {
+	if len(pts) < 3 || color.IsTransparent() {
+		return
+	}
+	path := render.NewPath()
+	path.MoveTo(pts[0].X, pts[0].Y)
+	for _, pt := range pts[1:] {
+		path.LineTo(pt.X, pt.Y)
+	}
+	path.Close()
+	p.buf.DrawPath(path, uimath.Color{}, 0, color, z, 1)
+}
+
 func (p *painter) border(r uimath.Rect, color uimath.Color, width, radius float32, z int32) {
 	p.buf.DrawRect(render.RectCmd{
 		Bounds: r, BorderColor: color, BorderWidth: width, Corners: uimath.CornersAll(radius),

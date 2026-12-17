@@ -51,29 +51,14 @@ func (c *Controller) drawComposerBar(p *painter, b uimath.Rect) {
 	}
 }
 
-// drawComposerIcon draws 24x24 glyphs from primitives, so the icons do not
-// depend on an emoji-capable font or an icon atlas.
+// drawComposerIcon draws 24x24 stroked glyphs through the ui library's path
+// command. The send action keeps its filled accent disc with a white plane.
 func drawComposerIcon(p *painter, kind string, x, y float32, fg, bg uimath.Color) {
-	switch kind {
-	case "clip":
-		p.rect(uimath.NewRect(x+7, y+2, 10, 18), fg, 5, zFill)
-		p.rect(uimath.NewRect(x+9, y+4, 6, 14), bg, 3, zFill)
-		p.rect(uimath.NewRect(x+3, y+14, 18, 3), fg, 1.5, zFill)
-		p.rect(uimath.NewRect(x+3, y+19, 8, 3), fg, 1.5, zFill)
-	case "emoji":
-		p.rect(uimath.NewRect(x+1, y+1, 22, 22), fg, 11, zFill)
-		p.rect(uimath.NewRect(x+4, y+4, 16, 16), bg, 8, zFill)
-		p.rect(uimath.NewRect(x+8, y+9, 3, 3), fg, 1.5, zFill)
-		p.rect(uimath.NewRect(x+14, y+9, 3, 3), fg, 1.5, zFill)
-		p.rect(uimath.NewRect(x+8, y+15, 9, 2), fg, 1, zFill)
-	case "mic":
-		p.rect(uimath.NewRect(x+9, y+2, 7, 13), fg, 3.5, zFill)
-		p.rect(uimath.NewRect(x+5, y+12, 15, 8), fg, 7, zFill)
-		p.rect(uimath.NewRect(x+11, y+20, 3, 3), fg, 1.5, zFill)
-	case "send":
+	_ = bg
+	if kind == "send" {
 		p.rect(uimath.NewRect(x, y, 24, 24), fg, 12, zFill)
-		// White paper-plane chevron, built from two short bars.
-		p.rect(uimath.NewRect(x+7, y+11, 11, 2.5), light.accentText, 1, zFill)
-		p.rect(uimath.NewRect(x+13, y+7, 2.5, 10), light.accentText, 1, zFill)
+		drawLinearIcon(p, "send", x+4, y+4, 16, light.accentText)
+		return
 	}
+	drawLinearIcon(p, kind, x, y, 24, fg)
 }

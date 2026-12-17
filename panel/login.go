@@ -135,6 +135,9 @@ func (c *Controller) ApplySettings(s Settings) {
 	setPalette(c.settings.Theme)
 	applyTheme(c.cfg)
 	c.cfg.SetTextScale(c.settings.TextScale)
+	if c.compose != nil {
+		c.compose.SetFillColor(light.composer)
+	}
 	if c.tree != nil {
 		c.tree.MarkDirty(c.tree.Root())
 	}

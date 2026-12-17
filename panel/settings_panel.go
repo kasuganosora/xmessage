@@ -48,6 +48,10 @@ func (c *Controller) drawSettingsPanel(p *painter, b uimath.Rect) {
 		if r.Y+r.Height > b.Y+b.Height-70 {
 			break
 		}
+		// Telegram separates settings sections with a slightly darker band.
+		if i > 0 && i%3 == 0 {
+			p.rect(uimath.NewRect(b.X, r.Y-7, b.Width, 6), light.rail, 0, zFill)
+		}
 		label, state := settingsRowParts(row.Label)
 		drawRailIcon(p, settingsRowIcon(row.Key), r.X+10, r.Y+10, light.secondary, light.modal)
 		p.text(p.truncate(label, 13, r.Width-150), r.X+52, r.Y+13, 13, r.Width-150, light.text, zText)

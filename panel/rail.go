@@ -60,11 +60,15 @@ func (c *Controller) drawRail(p *painter, b uimath.Rect) {
 			fg = light.link
 		}
 		if active {
-			p.rect(uimath.NewRect(r.X+6, r.Y+2, r.Width-12, r.Height-6), light.hover, 10, zFill)
+			p.rect(uimath.NewRect(r.X, r.Y, r.Width, r.Height-6), light.hover, 0, zFill)
 		}
 		ix := r.X + r.Width/2 - 12
 		iy := r.Y + 9
-		drawRailIcon(p, item.icon, ix, iy, fg, light.rail)
+		icon := item.icon
+		if active {
+			icon = "chatsFilled"
+		}
+		drawRailIcon(p, icon, ix, iy, fg, light.rail)
 		lw := p.measure(item.label, 9.5)
 		p.text(item.label, r.X+(r.Width-lw)/2, r.Y+38, 9.5, r.Width, fg, zText)
 		if item.key == "chats" {
@@ -91,39 +95,17 @@ func (c *Controller) drawRailBadge(p *painter, r uimath.Rect, n int) {
 	if w < 18 {
 		w = 18
 	}
-	bx := r.X + r.Width - w - 6
-	p.rect(uimath.NewRect(bx, r.Y+8, w, 18), light.badge, 9, zFill)
-	p.text(label, bx+(w-p.measure(label, 9))/2, r.Y+12, 9, 0, light.badgeText, zText)
+	bx := r.X + r.Width - w - 4
+	p.rect(uimath.NewRect(bx, r.Y+6, w, 18), light.badgeMuted, 9, zFill)
+	p.text(label, bx+(w-p.measure(label, 9))/2, r.Y+10, 9, 0, light.badgeText, zText)
 }
 
-// drawRailIcon draws compact vector-ish glyphs from rectangles/circles so no
-// icon font atlas is required; geometry is relative to a 24x24 box.
+// drawRailIcon uses the ui library's path stroker for Telegram's thin line
+// icons, so circles and diagonals stay real geometry at any scale. The 24x24
+// box is shared with the rail, menu rows, info tiles and settings rows.
 func drawRailIcon(p *painter, kind string, x, y float32, fg, bg uimath.Color) {
-	switch kind {
-	case "chats":
-		p.rect(uimath.NewRect(x+1, y+2, 22, 16), fg, 7, zFill)
-		p.rect(uimath.NewRect(x+5, y+16, 7, 6), fg, 2, zFill)
-		p.rect(uimath.NewRect(x+5, y+7, 13, 2), bg, 1, zFill)
-		p.rect(uimath.NewRect(x+5, y+11, 9, 2), bg, 1, zFill)
-	case "search":
-		p.rect(uimath.NewRect(x+2, y+2, 16, 16), fg, 8, zFill)
-		p.rect(uimath.NewRect(x+5, y+5, 10, 10), bg, 5, zFill)
-		p.rect(uimath.NewRect(x+17, y+17, 7, 3), fg, 1, zFill)
-	case "rooms":
-		p.rect(uimath.NewRect(x+9, y+2, 7, 7), fg, 3.5, zFill)
-		p.rect(uimath.NewRect(x+2, y+7, 7, 7), fg, 3.5, zFill)
-		p.rect(uimath.NewRect(x+16, y+7, 7, 7), fg, 3.5, zFill)
-		p.rect(uimath.NewRect(x+5, y+16, 15, 6), fg, 3, zFill)
-	case "accounts":
-		p.rect(uimath.NewRect(x+8, y+2, 9, 9), fg, 4.5, zFill)
-		p.rect(uimath.NewRect(x+3, y+14, 19, 8), fg, 4, zFill)
-	case "settings":
-		p.rect(uimath.NewRect(x+3, y+3, 19, 19), fg, 9.5, zFill)
-		p.rect(uimath.NewRect(x+8, y+8, 9, 9), bg, 4.5, zFill)
-		for _, d := range []float32{0, 8, 16} {
-			p.rect(uimath.NewRect(x+11, y+1+d, 3, 4), fg, 1, zFill)
-		}
-	}
+	_ = bg
+	drawLinearIcon(p, kind, x, y, 24, fg)
 }
 
 func (c *Controller) moveRail(x, y float32) {
@@ -187,12 +169,12 @@ func (c *Controller) mainMenuRows() []mainMenuRow {
 		{key: "menu:saved", label: "置顶消息", icon: "settings"},
 		{key: "menu:accounts", label: "切换账号", icon: "accounts"},
 		{key: "menu:settings", label: "设置", icon: "settings"},
-		{key: "menu:night", label: "夜间模式", icon: "settings", toggle: true},
+		{key: "menu:night", label: "夜间模式", icon: "moon", toggle: true},
 	}
 }
 
 func (c *Controller) mainMenuRowRect(b uimath.Rect, i int) uimath.Rect {
-	return uimath.NewRect(b.X, b.Y+172+float32(i)*46, b.Width, 44)
+	return uimath.NewRect(b.X, b.Y+124+float32(i)*46, b.Width, 44)
 }
 
 func (c *Controller) drawMainMenu(p *painter, b uimath.Rect) {
@@ -201,11 +183,17 @@ func (c *Controller) drawMainMenu(p *painter, b uimath.Rect) {
 	c.drawAvatar(p, b.X+20, b.Y+22, 52, "", c.menuDisplayName(), 18)
 	p.text(p.truncate(c.menuDisplayName(), 14, b.Width-90), b.X+84, b.Y+32, 14, b.Width-90, light.text, zText)
 	p.text("Set Emoji Status", b.X+84, b.Y+56, 11, b.Width-90, light.link, zText)
+	// Account switcher chevron: a real stroked path, matching Telegram.
+	p.polyline([]uimath.Vec2{
+		uimath.NewVec2(b.X+b.Width-36, b.Y+44),
+		uimath.NewVec2(b.X+b.Width-30, b.Y+50),
+		uimath.NewVec2(b.X+b.Width-24, b.Y+44),
+	}, 1.6, light.secondary, zText)
 	p.rect(uimath.NewRect(b.X+16, b.Y+96, b.Width-32, 1), light.line, 0, zFill)
 	for i, row := range c.mainMenuRows() {
 		r := c.mainMenuRowRect(b, i)
-		drawRailIcon(p, row.icon, r.X+22, r.Y+10, light.secondary, light.modal)
-		p.text(row.label, r.X+64, r.Y+13, 13, r.Width-120, light.text, zText)
+		drawRailIcon(p, row.icon, r.X+16, r.Y+10, light.secondary, light.modal)
+		p.text(row.label, r.X+52, r.Y+13, 13, r.Width-110, light.text, zText)
 		if row.toggle {
 			on := c.settings.Theme != "light"
 			x := r.X + r.Width - 58

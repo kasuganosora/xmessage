@@ -217,6 +217,10 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.compose = widget.NewInput(tree, cfg)
 	c.compose.SetPlaceholder("输入消息…")
 	c.compose.SetFontSize(14)
+	// Telegram's composer is a flat bar, not a rounded input box. Override the
+	// themed BgColor for this field only; search/login inputs keep their boxes.
+	c.compose.SetBorderless(true)
+	c.compose.SetFillColor(light.composer)
 	c.compose.OnEnter(func(string) { c.sendMessage() })
 	c.compose.OnChange(func(string) {
 		if c.settings.SendTyping && c.session != nil && c.selected != "" {

@@ -25,6 +25,7 @@ func (c *Controller) drawAvatar(p *painter, x, y, size float32, uri, name string
 				Texture: tex,
 				DstRect: uimath.NewRect(x, y, size, size),
 				SrcRect: uimath.NewRect(0, 0, 1, 1),
+				Corners: uimath.CornersAll(size / 2),
 			}, zFill, 1)
 			return
 		}
