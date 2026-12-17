@@ -255,9 +255,18 @@ func (c *Controller) drawChat(p *painter, b uimath.Rect) {
 			w = b.Width - 40
 		}
 		p.rect(uimath.NewRect(b.X+(b.Width-w)/2, b.Y+viewTop+viewH-52, w, 30),
-			uimath.ColorHex("#30363D"), 8, zFill)
+			light.toast, 8, zFill)
 		p.text(toast, b.X+(b.Width-w)/2+14, b.Y+viewTop+viewH-45, 12, w-28, light.accentText, zText)
 	}
+}
+
+// headerButtonRect: 0 = search, 1 = info / side panel, 2 = more.
+// The rightmost button keeps the same edge as the old single info button.
+func (c *Controller) headerButtonRect(i int) uimath.Rect {
+	f := c.frame
+	const w, gap float32 = 36, 8
+	x := f.leftW + f.chatW - 16 - 3*w - 2*gap + float32(i)*(w+gap)
+	return uimath.NewRect(x, (f.headerH-30)/2, w, 30)
 }
 
 func (c *Controller) drawChatHeader(p *painter, b uimath.Rect) {
@@ -269,17 +278,32 @@ func (c *Controller) drawChatHeader(p *painter, b uimath.Rect) {
 		p.text("选择一段会话", b.X+20, b.Y+20, 15, b.Width-40, light.secondary, zText)
 		return
 	}
-	ax, ay := b.X+16, b.Y+(h-40)/2
-	c.drawAvatar(p, ax, ay, 40, r.Avatar, r.Name, 15)
-	tx := ax + 52
-	btnW := float32(36)
-	p.text(p.truncate(r.Name, 15, b.Width-120), tx, b.Y+12, 15, b.Width-120, light.text, zText)
-	sub := c.roomSubtitle(r)
-	p.text(sub, tx, b.Y+34, 11, b.Width-120, light.accent, zText)
-	// Info button: a compact rounded square that toggles the right pane.
-	bx := b.X + b.Width - btnW - 16
-	p.rect(uimath.NewRect(bx, b.Y+(h-30)/2, btnW, 30), light.hover, 8, zFill)
-	p.text("⋯", bx+13, b.Y+(h-30)/2+4, 17, 0, light.secondary, zText)
+	// Telegram's title bar has no avatar: name and presence/member count
+	// are stacked at the left edge of the conversation pane.
+	tx := b.X + 20
+	p.text(p.truncate(r.Name, 15, b.Width-160), tx, b.Y+12, 15, b.Width-160, light.text, zText)
+	p.text(c.roomSubtitle(r), tx, b.Y+33, 11, b.Width-160, light.secondary, zText)
+	for i, kind := range []string{"search", "panel", "more"} {
+		btn := c.headerButtonRect(i)
+		p.rect(btn, light.hover, 8, zFill)
+		drawHeaderIcon(p, kind, btn.X+10, btn.Y+7, light.secondary, light.hover)
+	}
+}
+
+func drawHeaderIcon(p *painter, kind string, x, y float32, fg, bg uimath.Color) {
+	switch kind {
+	case "search":
+		p.rect(uimath.NewRect(x+1, y+1, 12, 12), fg, 6, zFill)
+		p.rect(uimath.NewRect(x+4, y+4, 6, 6), bg, 3, zFill)
+		p.rect(uimath.NewRect(x+12, y+12, 6, 2), fg, 1, zFill)
+	case "panel":
+		p.rect(uimath.NewRect(x+1, y+1, 15, 15), fg, 3, zFill)
+		p.rect(uimath.NewRect(x+4, y+4, 7, 9), bg, 1, zFill)
+	case "more":
+		for _, dy := range []float32{1, 7, 13} {
+			p.rect(uimath.NewRect(x+7, y+dy, 3, 3), fg, 1.5, zFill)
+		}
+	}
 }
 
 func (c *Controller) roomSubtitle(r matrix.Room) string {
@@ -320,7 +344,7 @@ func (c *Controller) drawSystem(p *painter, b *convBlock, x, y, width float32) {
 		w = width - 40
 	}
 	p.rect(uimath.NewRect(x+(width-w)/2, y+4, w, b.bubbleH),
-		uimath.ColorHex("#DCE6EE"), 9, zFill)
+		light.systemChip, 9, zFill)
 	lh := p.lineHeight(11)
 	for i, line := range b.lines {
 		p.text(line, x+(width-w)/2+11, y+9+float32(i)*lh, 11, w-22, light.secondary, zText)
@@ -332,7 +356,7 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	bg, meta := light.bubbleIn, light.muted
 	bx := x + 16
 	if m.Mine {
-		bg, meta = light.bubbleOut, uimath.ColorHex("#D9ECFF")
+		bg, meta = light.bubbleOut, light.link
 		bx = x + width - 16 - b.bubbleW
 	}
 	by := y
@@ -356,9 +380,9 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	quoteH := float32(0)
 	if len(b.quote) > 0 {
 		quoteH = float32(len(b.quote))*p.lineHeight(10) + 8
-		quoteBG := uimath.ColorHex("#E8F1FB")
+		quoteBG := light.quoteIn
 		if m.Mine {
-			quoteBG = uimath.ColorHex("#2C7FD6")
+			quoteBG = light.quoteOut
 		}
 		p.rect(uimath.NewRect(bx+8, by+6, b.bubbleW-16, quoteH-4), quoteBG, 6, zFill)
 		for i, line := range b.quote {
@@ -384,7 +408,7 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 			if seg.Style == styleCode || seg.Style == styleCodeBlock {
 				bg := light.line
 				if seg.Style == styleCodeBlock {
-					bg = uimath.ColorHex("#D9E6F2")
+					bg = light.codeBlockBg
 				}
 				p.rect(uimath.NewRect(lx-2, ly-1, w+4, lh), bg, 4, zFill)
 			}
@@ -397,7 +421,7 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		c.drawMediaCard(p, m.Attachment, bx+11, by+7+quoteH+float32(len(b.lines))*lh, b.bubbleW-22, metaTop)
 	}
 	for i, r := range inlineImageRects(p, b, bx, by) {
-		p.rect(r, uimath.ColorHex("#E9F1F8"), 8, zFill)
+		p.rect(r, light.mediaCard, 8, zFill)
 		a := b.inline[i]
 		if tex := c.thumbnailTexture(p, &a); tex != render.InvalidTexture {
 			p.buf.DrawImage(render.ImageCmd{
@@ -455,19 +479,26 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 	}
 }
 
-// clickChat receives window-space coordinates (see surface.onMouse). The
-// header's info button is drawn at (leftW+chatW-52, (headerH-30)/2), 36x30;
-// keep this hit region in sync with drawChatHeader.
+// clickChat receives window-space coordinates (see surface.onMouse). Header
+// hit regions come from headerButtonRect, the same source drawing uses.
 func (c *Controller) clickChat(x, y float32) {
 	if c.hitPlayer(x, y, c.chatRect()) {
 		return
 	}
-	f := c.frame
-	by := (f.headerH - 30) / 2
-	bx := f.leftW + f.chatW - 36 - 16
-	if y >= by && y <= by+30 && x >= bx-4 && x <= bx+40 {
-		c.detailOn = !c.detailOn
-		c.tree.MarkDirty(c.tree.Root())
+	for i := 0; i < 3; i++ {
+		if !inRect(x, y, c.headerButtonRect(i)) {
+			continue
+		}
+		switch i {
+		case 0:
+			c.ovInput = ""
+			c.openOverlay(ovSearch, "搜索消息")
+		case 1:
+			c.detailOn = !c.detailOn
+			c.tree.MarkDirty(c.tree.Root())
+		case 2:
+			c.openOverlay(ovInfo, "")
+		}
 		return
 	}
 	if uri := c.hitInlineImage(x, y); uri != "" {

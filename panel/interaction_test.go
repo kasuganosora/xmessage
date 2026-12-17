@@ -77,9 +77,8 @@ func TestVisualChatHeaderInfoButtonTogglesDetail(t *testing.T) {
 	if !ctl.detailOn || ctl.frame.rightW <= 0 {
 		t.Fatalf("detail pane should start open: %+v", ctl.frame)
 	}
-	f := ctl.frame
-	bx := f.leftW + f.chatW - 36 - 16
-	by := (f.headerH - 30) / 2
+	btn := ctl.headerButtonRect(1)
+	bx, by := btn.X, btn.Y
 	// A click outside the header must not toggle anything.
 	ctl.clickChat(bx+18, by+30+40)
 	if !ctl.detailOn {
@@ -92,7 +91,7 @@ func TestVisualChatHeaderInfoButtonTogglesDetail(t *testing.T) {
 	}
 	// The button is pinned to the right edge of the chat pane, which widens
 	// when the detail pane closes; recompute its bounds for the second click.
-	ctl.clickChat(ctl.frame.leftW+ctl.frame.chatW-36-16+18, by+15)
+	ctl.clickChat(ctl.headerButtonRect(1).X+18, by+15)
 	ctl.place(float32(e.width), float32(e.height))
 	if !ctl.detailOn || ctl.frame.rightW <= 0 {
 		t.Errorf("info button did not reopen the detail pane: %+v", ctl.frame)

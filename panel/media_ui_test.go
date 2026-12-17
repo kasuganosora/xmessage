@@ -163,7 +163,7 @@ func TestVisualAttachmentPicker(t *testing.T) {
 		t.Fatal("picker did not open")
 	}
 	f := pickerFrameBounds(float32(e.width), float32(e.height))
-	if ratio := nonWhiteRatio(img, scale, int(f.X)+20, int(f.Y)+60,
+	if ratio := paintedRatio(img, scale, light.modal, int(f.X)+20, int(f.Y)+60,
 		int(f.X+f.Width)-20, int(f.Y+f.Height)-20); ratio < 0.03 {
 		t.Errorf("file picker looks empty: %.3f", ratio)
 	}

@@ -80,25 +80,28 @@ func (c *Controller) drawDetail(p *painter, b uimath.Rect) {
 	}
 
 	c.drawDetailTools(p, b)
-	foot := "Matrix · " + c.status
-	p.text(p.truncate(foot, 10, b.Width-32), b.X+16, b.Height-32, 10, b.Width-32, light.muted, zText)
 }
 
-var detailTools = []struct{ key, label string }{
-	{"search", "搜索"}, {"rooms", "房间"}, {"accounts", "账号"}, {"crypto", "加密"}, {"settings", "设置"},
+var detailTools = []struct{ key, label, icon string }{
+	{"search", "搜索", "search"}, {"rooms", "房间", "rooms"},
+	{"accounts", "账号", "accounts"}, {"crypto", "加密", "chats"},
+	{"settings", "设置", "settings"},
 }
 
 func (c *Controller) detailToolRect(b uimath.Rect, i int) uimath.Rect {
 	n := float32(len(detailTools))
 	w := (b.Width - 32 - (n-1)*6) / n
-	return uimath.NewRect(b.X+16+float32(i)*(w+6), b.Height-72, w, 30)
+	return uimath.NewRect(b.X+16+float32(i)*(w+6), b.Height-76, w, 54)
 }
 
 func (c *Controller) drawDetailTools(p *painter, b uimath.Rect) {
+	p.rect(uimath.NewRect(b.X+16, b.Height-88, b.Width-32, 1), light.line, 0, zFill)
 	for i, tool := range detailTools {
 		r := c.detailToolRect(b, i)
 		p.rect(r, light.hover, 8, zFill)
-		p.text(tool.label, r.X+8, r.Y+8, 11, r.Width-16, light.accent, zText)
+		drawRailIcon(p, tool.icon, r.X+(r.Width-24)/2, r.Y+6, light.link, light.hover)
+		lw := p.measure(tool.label, 9)
+		p.text(tool.label, r.X+(r.Width-lw)/2, r.Y+34, 9, r.Width, light.secondary, zText)
 	}
 }
 

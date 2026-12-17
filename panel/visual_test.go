@@ -170,15 +170,23 @@ func (e *visualEnv) build(t *testing.T) (widget.Widget, *Controller, *matrix.Sto
 	return root, ctl, store
 }
 
-// nonWhiteRatio measures how much of a region deviates from the page white.
-// A blank or clipped pane shows up as ~0 here.
-func nonWhiteRatio(img *image.RGBA, scale, x0, y0, x1, y1 int) float32 {
+// paintedRatio measures how much of a region deviates from that pane's
+// background. Works for both the light and Telegram-night palettes; a blank
+// or clipped pane shows up as ~0 here.
+func paintedRatio(img *image.RGBA, scale int, bg uimath.Color, x0, y0, x1, y1 int) float32 {
+	br, bgc, bb := int(bg.R*255), int(bg.G*255), int(bg.B*255)
+	abs := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
 	total, painted := 0, 0
 	for y := y0 * scale; y < y1*scale; y++ {
 		for x := x0 * scale; x < x1*scale; x++ {
 			c := img.RGBAAt(x, y)
 			total++
-			if c.R < 245 || c.G < 245 || c.B < 245 {
+			if abs(int(c.R)-br)+abs(int(c.G)-bgc)+abs(int(c.B)-bb) > 24 {
 				painted++
 			}
 		}
@@ -205,13 +213,13 @@ func TestVisualTelegramThreePaneLayout(t *testing.T) {
 	if f.rightW <= 0 || f.leftW <= 0 || f.chatW <= 0 {
 		t.Fatalf("three panes not laid out: %+v", f)
 	}
-	if ratio := nonWhiteRatio(img, scale, 10, 70, 300, 700); ratio < 0.03 {
+	if ratio := paintedRatio(img, scale, light.sidebar, 10, 70, 300, 700); ratio < 0.03 {
 		t.Errorf("left room list looks empty: %.3f", ratio)
 	}
-	if ratio := nonWhiteRatio(img, scale, int(f.leftW)+20, 80, int(f.leftW+f.chatW)-20, 700); ratio < 0.05 {
+	if ratio := paintedRatio(img, scale, light.chat, int(f.leftW)+20, 80, int(f.leftW+f.chatW)-20, 700); ratio < 0.05 {
 		t.Errorf("conversation pane looks empty: %.3f", ratio)
 	}
-	if ratio := nonWhiteRatio(img, scale, int(1280-f.rightW)+10, 20, 1270, 300); ratio < 0.02 {
+	if ratio := paintedRatio(img, scale, light.detail, int(1280-f.rightW)+10, 20, 1270, 300); ratio < 0.02 {
 		t.Errorf("detail pane looks empty: %.3f", ratio)
 	}
 	if ctl.bubbleCount() == 0 {
@@ -272,10 +280,99 @@ func TestVisualSDFAtlasRendersText(t *testing.T) {
 		scale = 1
 	}
 	f := ctl.frame
-	if ratio := nonWhiteRatio(img, scale, int(f.leftW)+20, 80, int(f.leftW+f.chatW)-20, 700); ratio < 0.05 {
+	if ratio := paintedRatio(img, scale, light.chat, int(f.leftW)+20, 80, int(f.leftW+f.chatW)-20, 700); ratio < 0.05 {
 		t.Errorf("SDF conversation pane looks empty: %.3f", ratio)
 	}
 	if ctl.bubbleCount() == 0 {
 		t.Error("no bubbles were laid out in SDF mode")
+	}
+}
+
+// TestVisualMainMenuDrawer captures the Telegram-style left drawer that the
+// rail's hamburger opens, so the reference design has a golden frame too.
+func TestVisualMainMenuDrawer(t *testing.T) {
+	e := newVisualEnv(t, 1280, 800)
+	defer e.close()
+	root, ctl, _ := e.build(t)
+	ctl.openOverlay(ovMainMenu, "")
+	for i := 0; i < 3; i++ {
+		e.frame(root, ctl)
+	}
+	_, img := e.screenshot(t, "telegram_menu")
+	scale := int(e.win.DPIScale())
+	if scale < 1 {
+		scale = 1
+	}
+	b := ctl.overlayBounds(ctl.width, ctl.height)
+	if ratio := paintedRatio(img, scale, light.modal, 20, 100, int(b.Width)-20, 500); ratio < 0.05 {
+		t.Errorf("main menu drawer looks empty: %.3f", ratio)
+	}
+}
+
+func TestVisualSettingsSheet(t *testing.T) {
+	e := newVisualEnv(t, 1280, 800)
+	defer e.close()
+	root, ctl, _ := e.build(t)
+	ctl.openOverlay(ovSettings, "设置")
+	for i := 0; i < 3; i++ {
+		e.frame(root, ctl)
+	}
+	_, img := e.screenshot(t, "telegram_settings")
+	scale := int(e.win.DPIScale())
+	if scale < 1 {
+		scale = 1
+	}
+	b := ctl.overlayBounds(ctl.width, ctl.height)
+	if ratio := paintedRatio(img, scale, light.modal, int(b.X)+20, int(b.Y)+60,
+		int(b.X+b.Width)-20, int(b.Y+b.Height)-60); ratio < 0.05 {
+		t.Errorf("settings sheet looks empty: %.3f", ratio)
+	}
+}
+
+func TestVisualInfoPanel(t *testing.T) {
+	e := newVisualEnv(t, 1280, 800)
+	defer e.close()
+	root, ctl, _ := e.build(t)
+	ctl.openOverlay(ovInfo, "")
+	for i := 0; i < 3; i++ {
+		e.frame(root, ctl)
+	}
+	_, img := e.screenshot(t, "telegram_info")
+	scale := int(e.win.DPIScale())
+	if scale < 1 {
+		scale = 1
+	}
+	b := ctl.overlayBounds(ctl.width, ctl.height)
+	if ratio := paintedRatio(img, scale, light.modal, int(b.X)+20, int(b.Y)+100,
+		int(b.X+b.Width)-20, int(b.Y+b.Height)-40); ratio < 0.05 {
+		t.Errorf("info panel looks empty: %.3f", ratio)
+	}
+}
+
+// Night Mode is a real toggle: switching back to the light palette must
+// re-theme both the custom surfaces and the native Input/Button widgets.
+func TestVisualLightThemeRestoresPalette(t *testing.T) {
+	e := newVisualEnv(t, 1280, 800)
+	defer e.close()
+	root, ctl, _ := e.build(t)
+	defer ctl.ApplySettings(DefaultSettings())
+	ctl.ApplySettings(Settings{Theme: "light", TextScale: 1})
+	if light != lightPalette {
+		t.Fatal("light palette was not selected")
+	}
+	for i := 0; i < 3; i++ {
+		e.frame(root, ctl)
+	}
+	_, img := e.screenshot(t, "telegram_light")
+	scale := int(e.win.DPIScale())
+	if scale < 1 {
+		scale = 1
+	}
+	if ratio := paintedRatio(img, scale, light.chat, int(ctl.frame.leftW)+20, 80,
+		int(ctl.frame.leftW+ctl.frame.chatW)-20, 700); ratio < 0.05 {
+		t.Errorf("light conversation pane looks empty: %.3f", ratio)
+	}
+	if ctl.cfg.BgColor != light.input {
+		t.Errorf("native widget background was not re-themed: %+v", ctl.cfg.BgColor)
 	}
 }

@@ -16,8 +16,10 @@ const (
 
 func (c *Controller) roomListBounds() (float32, float32, float32) {
 	f := c.frame
-	return 0, f.listTop, f.listH
+	return f.railW, f.listTop, f.listH
 }
+
+func (c *Controller) roomListWidth() float32 { return c.frame.leftW - c.frame.railW }
 
 func (c *Controller) maxRoomScroll() float32 {
 	_, _, h := c.roomListBounds()
@@ -33,9 +35,11 @@ func clampMax(v, lo float32) float32 {
 
 func (c *Controller) drawSidebar(p *painter, b uimath.Rect) {
 	p.rect(b, light.sidebar, 0, zBack)
-	_, top, h := c.roomListBounds()
-	p.rect(uimath.NewRect(0, top-1, b.Width, 1), light.line, 0, zFill)
-	p.clip(uimath.NewRect(b.X, top, b.Width, h))
+	x, top, h := c.roomListBounds()
+	width := c.roomListWidth()
+	c.drawRail(p, b)
+	p.rect(uimath.NewRect(x, top-1, width, 1), light.line, 0, zFill)
+	p.clip(uimath.NewRect(x, top, width, h))
 	start := int(c.roomOff / roomRowH)
 	if start < 0 {
 		start = 0
@@ -48,16 +52,16 @@ func (c *Controller) drawSidebar(p *painter, b uimath.Rect) {
 		if y+roomRowH < top {
 			continue
 		}
-		c.drawRoomRow(p, c.rooms[i], b.Width, y, i == c.hoverRow, c.rooms[i].ID == c.selected)
+		c.drawRoomRow(p, c.rooms[i], x, width, y, i == c.hoverRow, c.rooms[i].ID == c.selected)
 	}
 	p.unclip()
-	c.drawScrollbar(p, b.X+b.Width-4, top, h, c.maxRoomScroll(), c.roomOff)
-	c.drawFooter(p, b)
+	c.drawScrollbar(p, x+width-4, top, h, c.maxRoomScroll(), c.roomOff)
+	c.drawFooter(p, uimath.NewRect(x, b.Y, width, b.Height))
 }
 
-func (c *Controller) drawRoomRow(p *painter, r matrix.Room, width, y float32, hover, selected bool) {
+func (c *Controller) drawRoomRow(p *painter, r matrix.Room, x, width, y float32, hover, selected bool) {
 	const inset float32 = 8
-	row := uimath.NewRect(inset, y+2, width-2*inset, roomRowH-4)
+	row := uimath.NewRect(x+inset, y+2, width-2*inset, roomRowH-4)
 	switch {
 	case selected:
 		p.rect(row, light.selected, 10, zFill)
@@ -68,14 +72,14 @@ func (c *Controller) drawRoomRow(p *painter, r matrix.Room, width, y float32, ho
 	if selected {
 		fg, sub = light.accentText, uimath.ColorHex("#E8F2FF")
 	}
-	ax, ay := inset+12, y+12
+	ax, ay := x+inset+12, y+12
 	c.drawAvatar(p, ax, ay, avatarSm, r.Avatar, r.Name, 17)
 
 	tx := ax + avatarSm + 14
 	nameSize := float32(13.5)
 	timeText := matrixClock(r.LastTS)
 	tw := p.measure(timeText, 11)
-	right := width - inset - 14
+	right := x + width - inset - 14
 	if timeText != "" {
 		p.text(timeText, right-tw, y+14, 11, 0, sub, zText)
 	}
@@ -120,7 +124,7 @@ func (c *Controller) drawRoomRow(p *painter, r matrix.Room, width, y float32, ho
 		lw := p.measure(label, 10)
 		p.text(label, bx+(badgeW-lw)/2, y+41, 10, 0, light.badgeText, zText)
 	}
-	p.rect(uimath.NewRect(tx, y+roomRowH-4, width-inset-14-tx, 1), light.line, 0, zFill)
+	p.rect(uimath.NewRect(tx, y+roomRowH-4, x+width-inset-14-tx, 1), light.line, 0, zFill)
 }
 
 func matrixClock(ts int64) string {
@@ -132,13 +136,13 @@ func matrixClock(ts int64) string {
 
 func (c *Controller) drawFooter(p *painter, b uimath.Rect) {
 	y := b.Height - footerH
-	p.rect(uimath.NewRect(0, y, b.Width, 1), light.line, 0, zFill)
+	p.rect(uimath.NewRect(b.X, y, b.Width, 1), light.line, 0, zFill)
 	dot := light.online
 	if !c.demo && strings.HasPrefix(c.status, "连接") {
 		dot = light.badgeMuted
 	}
-	p.rect(uimath.NewRect(14, y+11, 7, 7), dot, 4, zFill)
-	p.text(p.truncate(c.status, 11, b.Width-32), 28, y+6, 11, b.Width-32, light.muted, zText)
+	p.rect(uimath.NewRect(b.X+14, y+11, 7, 7), dot, 4, zFill)
+	p.text(p.truncate(c.status, 11, b.Width-32), b.X+28, y+6, 11, b.Width-32, light.muted, zText)
 }
 
 func (c *Controller) drawScrollbar(p *painter, x, top, height, max, off float32) {
@@ -150,10 +154,22 @@ func (c *Controller) drawScrollbar(p *painter, x, top, height, max, off float32)
 		thumb = 24
 	}
 	y := top + (height-thumb)*(off/max)
-	p.rect(uimath.NewRect(x-3, y, 3, thumb), uimath.ColorHex("#D5DCE2"), 2, zFill)
+	p.rect(uimath.NewRect(x-3, y, 3, thumb), light.scrollbar, 2, zFill)
 }
 
 func (c *Controller) moveSidebar(x, y float32) {
+	if x <= c.frame.railW {
+		c.moveRail(x, y)
+		if c.hoverRow != -1 {
+			c.hoverRow = -1
+			c.tree.MarkDirty(c.tree.Root())
+		}
+		return
+	}
+	if c.railHover != -1 {
+		c.railHover = -1
+		c.tree.MarkDirty(c.tree.Root())
+	}
 	_, top, h := c.roomListBounds()
 	if x < 0 || x > c.frame.leftW || y < top || y > top+h {
 		c.hoverRow = -1
@@ -171,6 +187,10 @@ func (c *Controller) moveSidebar(x, y float32) {
 }
 
 func (c *Controller) clickSidebar(x, y float32) {
+	if x <= c.frame.railW {
+		c.clickRail(x, y)
+		return
+	}
 	_, top, h := c.roomListBounds()
 	if x < 0 || x > c.frame.leftW || y < top || y > top+h {
 		return

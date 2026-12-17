@@ -34,16 +34,17 @@ type Controller struct {
 	demo    bool
 	ctx     context.Context
 
-	sidebar  *surface
-	chat     *surface
-	detail   *surface
-	search   *widget.Input
-	compose  *widget.Input
-	send     *widget.Button
-	attach   *widget.Button
-	picker   *widget.FilePicker
-	pickerBG *surface
-	fileSrc  diskFileSource
+	sidebar     *surface
+	chat        *surface
+	detail      *surface
+	composerBar *surface
+	search      *widget.Input
+	compose     *widget.Input
+	send        *widget.Button
+	attach      *widget.Button
+	picker      *widget.FilePicker
+	pickerBG    *surface
+	fileSrc     diskFileSource
 
 	// Modal overlays and their shared input widgets.
 	overlay    *surface
@@ -130,29 +131,30 @@ type Controller struct {
 	thumbs       map[string]render.TextureHandle
 	thumbOrder   []string
 
-	rooms    []matrix.Room
-	messages map[string][]matrix.Message
-	status   string
-	selected string
-	filter   string
-	detailOn bool
-	roomOff  float32
-	chatOff  float32
-	hoverRow int
-	width    float32
-	height   float32
-	frame    frame
-	toast    string
-	toastAt  time.Time
+	rooms     []matrix.Room
+	messages  map[string][]matrix.Message
+	status    string
+	selected  string
+	filter    string
+	detailOn  bool
+	roomOff   float32
+	chatOff   float32
+	hoverRow  int
+	railHover int
+	width     float32
+	height    float32
+	frame     frame
+	toast     string
+	toastAt   time.Time
 }
 
 type frame struct {
-	leftW, rightW, chatW float32
-	searchH              float32
-	listTop, listH       float32
-	headerH              float32
-	composerH            float32
-	chatTop, chatH       float32
+	railW, leftW, rightW, chatW float32
+	searchH                     float32
+	listTop, listH              float32
+	headerH                     float32
+	composerH                   float32
+	chatTop, chatH              float32
 }
 
 // New builds the tree against a real App. The HTML root is intentionally
@@ -179,7 +181,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 
 	c := &Controller{
 		tree: tree, cfg: cfg, root: root, store: store, session: session,
-		demo: demo, ctx: ctx, hoverRow: -1, fileSrc: newDiskFileSource(),
+		demo: demo, ctx: ctx, hoverRow: -1, railHover: -1, fileSrc: newDiskFileSource(),
 		settings: DefaultSettings(),
 		rooms:    []matrix.Room{}, messages: map[string][]matrix.Message{},
 		detailOn:   true,
@@ -192,11 +194,13 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.sidebar = newSurface(tree, cfg, c.drawSidebar)
 	c.chat = newSurface(tree, cfg, c.drawChat)
 	c.detail = newSurface(tree, cfg, c.drawDetail)
+	c.composerBar = newSurface(tree, cfg, c.drawComposerBar)
 	// The panes go in first so the floating controls (search / composer)
 	// hit-test and paint above them.
 	parent.AppendChild(c.sidebar)
 	parent.AppendChild(c.chat)
 	parent.AppendChild(c.detail)
+	parent.AppendChild(c.composerBar)
 
 	c.search = widget.NewInput(tree, cfg)
 	c.search.SetPlaceholder("搜索")
@@ -221,13 +225,15 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	})
 	parent.AppendChild(c.compose)
 
-	c.send = widget.NewButton(tree, "发送", cfg)
-	c.send.SetFontSize(14)
+	// The composer buttons are transparent hit targets; composerBar draws the
+	// paperclip / emoji / mic / send icons underneath in Telegram's style.
+	c.send = widget.NewButton(tree, "", cfg)
+	c.send.SetGhost(true)
 	c.send.OnClick(func() { c.sendMessage() })
 	parent.AppendChild(c.send)
 
-	c.attach = widget.NewButton(tree, "＋", cfg)
-	c.attach.SetFontSize(15)
+	c.attach = widget.NewButton(tree, "", cfg)
+	c.attach.SetGhost(true)
 	c.attach.OnClick(func() { c.togglePicker() })
 	parent.AppendChild(c.attach)
 
@@ -249,8 +255,8 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.modalArea.SetPlaceholder("写点什么…")
 	c.modalArea.SetRows(4)
 	c.modalArea.OnChange(c.onModalChange)
-	c.expand = widget.NewButton(tree, "⇱", cfg)
-	c.expand.SetFontSize(15)
+	c.expand = widget.NewButton(tree, "", cfg)
+	c.expand.SetGhost(true)
 	c.expand.OnClick(func() {
 		c.replyTo, c.editID = nil, ""
 		c.modalArea.SetValue("")
@@ -438,11 +444,14 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.sidebar, 0, 0, f.leftW, h)
 	c.set(c.chat, f.leftW, 0, f.chatW, f.chatTop+f.chatH)
 	c.set(c.detail, w-f.rightW, 0, f.rightW, h)
-	c.set(c.search, 12, 12, f.leftW-24, f.searchH)
-	c.set(c.compose, f.leftW+16, f.chatTop+f.chatH+9, f.chatW-32-92-88, f.composerH-18)
-	c.set(c.expand, f.leftW+f.chatW-16-168, f.chatTop+f.chatH+9, 40, f.composerH-18)
-	c.set(c.attach, f.leftW+f.chatW-16-124, f.chatTop+f.chatH+9, 40, f.composerH-18)
-	c.set(c.send, f.leftW+f.chatW-16-80, f.chatTop+f.chatH+9, 80, f.composerH-18)
+	c.set(c.search, f.railW+12, 12, f.leftW-f.railW-24, f.searchH)
+	barY := f.chatTop + f.chatH
+	inputX, inputW := c.composerInputRect()
+	c.set(c.composerBar, f.leftW, barY, f.chatW, f.composerH)
+	c.set(c.compose, inputX, barY+9, inputW, f.composerH-18)
+	c.set(c.attach, c.composerIconRect(0).X, barY+9, composerIconW, f.composerH-18)
+	c.set(c.expand, c.composerIconRect(2).X, barY+9, composerIconW, f.composerH-18)
+	c.set(c.send, c.composerIconRect(3).X, barY+9, composerIconW, f.composerH-18)
 	c.placePicker(w, h)
 	c.placeOverlay(w, h)
 	// Native input widgets draw above our custom dim layer, so hide the
@@ -459,15 +468,18 @@ func (c *Controller) place(w, h float32) {
 
 // computeFrame is pure so narrow-window behaviour can be unit tested.
 func computeFrame(w, h float32, detailOn bool) frame {
+	// Telegram Desktop keeps a narrow icon rail left of the chat list;
+	// leftW is the right edge of the whole left column (rail + list).
 	f := frame{
-		leftW:   clampF(w*0.26, 260, 340),
+		railW:   64,
+		leftW:   64 + clampF(w*0.26, 260, 340),
 		searchH: 36, headerH: 60, composerH: 60,
 	}
 	if w < 900 {
-		f.leftW = 260
+		f.leftW = f.railW + 260
 	}
 	if w < 720 {
-		f.leftW = clampF(w*0.38, 200, 260)
+		f.leftW = f.railW + clampF(w*0.38, 200, 260)
 	}
 	if detailOn && w >= 1040 {
 		f.rightW = clampF(w*0.22, 260, 320)

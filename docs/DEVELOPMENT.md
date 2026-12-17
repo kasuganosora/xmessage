@@ -80,12 +80,18 @@ panel/
   roomlist.go        左栏会话列表
   conversation.go    中间气泡流
   detail.go          右栏详情、动作与工具入口
-  theme.go           配色与时间格式化
+  theme.go           Telegram Night/浅色配色、原生控件主题与时间格式化
+  rail.go            左侧图标导航栏与主菜单抽屉
+  composer.go        输入框底栏、回形针/表情/麦克风/发送图标
+  info_panel.go      居中会话资料卡（动作块、共享内容、成员列表）
+  settings_panel.go  Telegram 风格设置面板（账号卡、图标行、缩放滑块）
   visual_test.go     离屏真实渲染 + 截图
   interaction_test.go 滚动、按钮命中区域等交互回归
 ```
 
-界面不是在 GoUI 里加控件，而是用它的 `widget.Base` / `render.CommandBuffer` / `TextRenderer` 写了三个自定义 surface，再用 `SetLayout` 精确摆放。浮层沿用同一模式：自定义 surface 画框架和列表，库控件（`Input` / `TextArea` / `FilePicker` / `Button`）只负责输入与焦点。这样气泡、圆角头像、未读胶囊这些 Telegram 特有的材质能用库本身的字体度量、裁剪和 z-order，不会和内置控件打架。
+默认主题是 Telegram Night（`DefaultSettings().Theme = "dark"`），`panel/theme.go` 同时给自绘 surface 和 `widget.Config`（`BgColor` / `BorderRadius` / `BorderWidth` / `MaskColor`）供色，切换夜间模式时两套一起换。`computeFrame` 的 `leftW` 是「图标栏 + 会话列表」的右边界，`railW` 固定 64；图标栏画在 sidebar surface 内，所以聊天区与右栏的坐标不需要跟着偏移。
+
+界面不是在 GoUI 里加控件，而是用它的 `widget.Base` / `render.CommandBuffer` / `TextRenderer` 写了自定义 surface，再用 `SetLayout` 精确摆放。浮层沿用同一模式：自定义 surface 画框架和列表，库控件（`Input` / `TextArea` / `FilePicker` / `Button`）只负责输入与焦点。这样气泡、圆角头像、未读胶囊这些 Telegram 特有的材质能用库本身的字体度量、裁剪和 z-order，不会和内置控件打架。
 
 字体管线默认用灰度覆盖率图集；加 `-sdf` 时字体引擎改生成 SDF 距离场，图集在写入纹理前解码回覆盖率，所以 Metal / Vulkan / GL / DX / Godot 共用同一套文字着色器，不需要为每个后端准备第二套 shader。两种格式必须一致配置，不一致时启动会直接报错而不是画出糊字。
 
@@ -108,6 +114,10 @@ make cross                    # 一次编出 5 个平台/架构产物到 dist/�
 - `telegram_narrow.png` — 900×640，右栏自动收起
 - `telegram_sdf.png` — 1280×800，开启 SDF 字形图集后的同一布局
 - `telegram_picker.png` — 1280×800，附件选择器浮层（用固定 fixture 目录）
+- `telegram_menu.png` — 1280×800，图标栏汉堡按钮展开的主菜单抽屉
+- `telegram_info.png` — 1280×800，标题栏打开的会话资料卡
+- `telegram_settings.png` — 1280×800，Telegram 风格设置面板
+- `telegram_light.png` — 1280×800，切回浅色配色后的同一布局
 
 测试还会检查三个栏都不是空白、`computeFrame` 在各尺寸下不产生负宽度、气泡底部锚定正确、滚轮方向和按钮命中区域正确。登录 / 设置 / 验证 / 话题 / 推送规则 / 空间批量管理 / 目录筛选 / 拖拽式层级编辑器 / 双模式搜索这些浮层用纯状态测试覆盖 rows、分页、按钮命中区域、输入控件跟随字段、拖拽手势落点、关闭时输入复位和动作分发，不额外生成截图。协议层用 `httptest` 锁住 wire shape（`/search` 的 `filter.rooms`、`/publicRooms` 的 `room_types`、`/pushrules` upsert、话题订阅与已读回执），异步 UI 回调统一断言「先 `postUI`、再由 `Layout` 消费」；`panel/ui_thread_test.go` 还做源码级守卫，解析每个 `go func` 字面量、禁止在 `postUI` 闭包之外直接读写 widget tree 或 UI 状态（worker 侧统一走 `toastAsync` / `openListAsync` / `setOverlayRowsAsync` / `markDirtyAsync`）；浮层结果还带 `ovSeq` 代次号，请求在浮层被关闭或替换后才返回时直接丢弃，不会把旧面板重新弹出；设置文件加密用临时目录验证密文形状、nonce 不复用、缺密钥/改密文的明确报错与明文回退。
 

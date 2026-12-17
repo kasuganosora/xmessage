@@ -435,16 +435,16 @@ func styleColor(s richStyle, mine bool) uimath.Color {
 		// The outgoing bubble is blue: dark emphasis colours would vanish.
 		switch s {
 		case styleCode, styleCodeBlock:
-			return uimath.ColorHex("#EAF4FF")
+			return light.bubbleOutText
 		case styleItalic, styleQuote, styleListItem, styleTableSep:
-			return uimath.ColorHex("#D9ECFF")
+			return light.link
 		default:
 			return light.bubbleOutText
 		}
 	}
 	switch s {
 	case styleCode, styleCodeBlock, styleLink:
-		return light.accent
+		return light.link
 	case styleBold:
 		return light.text
 	case styleItalic, styleQuote, styleListItem, styleTableSep:

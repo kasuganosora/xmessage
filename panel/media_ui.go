@@ -34,9 +34,9 @@ func (c *Controller) drawMediaCard(p *painter, a *matrix.Attachment,
 	if h < 24 {
 		return
 	}
-	p.rect(uimath.NewRect(x, y, w, h), uimath.ColorHex("#E9F1F8"), 8, zFill)
+	p.rect(uimath.NewRect(x, y, w, h), light.mediaCard, 8, zFill)
 	icon := uimath.NewRect(x+6, y+6, thumbSize-4, h-12)
-	p.rect(icon, uimath.ColorHex("#D5E4F1"), 6, zFill)
+	p.rect(icon, light.mediaIcon, 6, zFill)
 	tex := c.thumbnailTexture(p, a)
 	if tex != render.InvalidTexture {
 		p.buf.DrawImage(render.ImageCmd{

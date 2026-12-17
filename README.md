@@ -1,6 +1,6 @@
 # Matrix Client
 
-一个桌面版 Matrix 客户端，界面仿照 Telegram 的三栏布局：左边是会话列表，中间是消息流，右边是会话详情和工具入口。基于 [GoUI](https://github.com/kasuganosora/ui) 编写，支持 macOS、Linux、Windows。
+一个桌面版 Matrix 客户端，界面仿照 Telegram Desktop：左侧图标导航栏 + 会话列表，中间消息流，右侧会话详情与工具入口，默认使用深色主题。基于 [GoUI](https://github.com/kasuganosora/ui) 编写，支持 macOS、Linux、Windows。
 
 ![主界面：左侧会话列表、中间消息流、右侧会话详情](panel/testdata/screenshots/telegram_layout.png)
 
@@ -12,6 +12,10 @@
 | [窄窗口](panel/testdata/screenshots/telegram_narrow.png) | 900×640 下右栏自动收起，会话列表和消息流保持可用 |
 | [附件选择器](panel/testdata/screenshots/telegram_picker.png) | 点击输入框旁「＋」打开的只读文件选择浮层 |
 | [SDF 字形](panel/testdata/screenshots/telegram_sdf.png) | 加 `-sdf` 后同一布局的字形效果 |
+| [主菜单](panel/testdata/screenshots/telegram_menu.png) | 点击图标栏左上角汉堡按钮展开的侧边抽屉 |
+| [会话资料](panel/testdata/screenshots/telegram_info.png) | 点击标题栏右侧「⋯」打开的资料卡 |
+| [设置面板](panel/testdata/screenshots/telegram_settings.png) | 设置里的账号卡、开关分组与界面缩放 |
+| [浅色主题](panel/testdata/screenshots/telegram_light.png) | 关闭夜间模式后的同一布局 |
 
 截图是演示模式的 2 倍分辨率画面，数据为内置示例会话，不代表真实服务器内容。
 
@@ -21,6 +25,17 @@
 ![窄窗口自动收起右栏](panel/testdata/screenshots/telegram_narrow.png)
 
 ![文件选择器浮层](panel/testdata/screenshots/telegram_picker.png)
+
+</details>
+
+<details>
+<summary>展开主菜单、会话资料与设置面板预览</summary>
+
+![主菜单抽屉](panel/testdata/screenshots/telegram_menu.png)
+
+![会话资料卡](panel/testdata/screenshots/telegram_info.png)
+
+![设置面板](panel/testdata/screenshots/telegram_settings.png)
 
 </details>
 
@@ -85,6 +100,8 @@ matrix-client -homeserver https://example.org -token '你的 token'
 | `Ctrl+,` | 设置 |
 | `Ctrl+Shift+V` | 从剪贴板读文件路径并发送附件 |
 | `Esc` | 关闭当前浮层 |
+
+左侧图标栏可以切换会话、搜索、房间、账号和设置；左上角的汉堡按钮展开主菜单，里面有夜间模式开关。标题栏右侧依次是搜索、右栏开关和会话资料卡。
 
 从源码构建需要 Go 1.26+：
 

@@ -169,9 +169,9 @@ func TestVisualLoginScreen(t *testing.T) {
 	if scale < 1 {
 		scale = 1
 	}
-	ratio := nonWhiteRatio(img, scale, int(b.X+20), int(b.Y+50), int(b.X+b.Width-20), int(b.Y+150))
+	ratio := paintedRatio(img, scale, light.modal, int(b.X+20), int(b.Y+50), int(b.X+b.Width-20), int(b.Y+150))
 	if ratio < 0.01 {
-		t.Fatalf("login sheet looks blank: nonWhiteRatio=%v", ratio)
+		t.Fatalf("login sheet looks blank: paintedRatio=%v", ratio)
 	}
 }
 
@@ -182,7 +182,7 @@ func TestApplySettingsChangesPaletteAndScale(t *testing.T) {
 		t.Fatalf("dark/scale not applied: %+v", c.cfg.TextScale)
 	}
 	c.ApplySettings(DefaultSettings())
-	if light != lightPalette || c.cfg.TextScale != 1 {
-		t.Fatal("defaults were not restored")
+	if light != darkPalette || c.cfg.TextScale != 1 {
+		t.Fatal("default night theme was not restored")
 	}
 }

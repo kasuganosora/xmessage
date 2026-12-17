@@ -32,6 +32,10 @@ const (
 	// the drag-and-drop space hierarchy editor. Both use custom surfaces.
 	ovDirectory
 	ovSpaceGraph
+	// ovMainMenu is the left drawer opened from the rail's hamburger.
+	ovMainMenu
+	// ovInfo is the centred chat/room info card opened from the header.
+	ovInfo
 )
 
 // overlayRowsPerPage keeps long result lists reachable: the sheet has a
@@ -56,6 +60,8 @@ func (c *Controller) overlayBounds(w, h float32) uimath.Rect {
 	switch c.ovKind {
 	case ovNone:
 		return uimath.Rect{}
+	case ovMainMenu:
+		return uimath.NewRect(0, 0, mainMenuW, h)
 	case ovMenu:
 		mh := float32(len(c.ovRows))*menuItemH + 16
 		x, y := c.menuX, c.menuY
@@ -84,6 +90,14 @@ func (c *Controller) overlayBounds(w, h float32) uimath.Rect {
 		return uimath.NewRect((w-560)/2, (h-420)/2, 560, 420)
 	case ovSpaceGraph:
 		return uimath.NewRect((w-720)/2, (h-560)/2, 720, 560)
+	case ovSettings:
+		return uimath.NewRect((w-400)/2, 32, 400, h-64)
+	case ovInfo:
+		ph := h - 120
+		if ph > 640 {
+			ph = 640
+		}
+		return uimath.NewRect((w-infoPanelW)/2, 60, infoPanelW, ph)
 	default:
 		return uimath.NewRect((w-modalW)/2, (h-modalH)/2, modalW, modalH)
 	}
@@ -177,14 +191,21 @@ func (c *Controller) overlayCloseRect() uimath.Rect {
 }
 
 func (c *Controller) overlayRowRect(b uimath.Rect, i int) uimath.Rect {
-	if c.ovKind == ovMenu {
+	switch c.ovKind {
+	case ovMenu:
 		return uimath.NewRect(b.X+8, b.Y+8+float32(i)*menuItemH, b.Width-16, menuItemH)
+	case ovSettings:
+		return uimath.NewRect(b.X+12, b.Y+216+float32(i)*46, b.Width-24, 44)
 	}
 	return uimath.NewRect(b.X+16, b.Y+rowTop+float32(i)*rowH, b.Width-32, rowH-4)
 }
 
 func (c *Controller) overlayButtonRect(b uimath.Rect, i int) uimath.Rect {
-	return uimath.NewRect(b.X+b.Width-20-float32(2-i)*96, b.Y+b.Height-60, 86, 34)
+	y := b.Y + b.Height - 60
+	if c.ovKind == ovSettings {
+		y = b.Y + b.Height - 142
+	}
+	return uimath.NewRect(b.X+b.Width-20-float32(2-i)*96, y, 86, 34)
 }
 
 func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
@@ -192,8 +213,12 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 		return
 	}
 	b := c.overlayBounds(c.width, c.height)
-	p.rect(uimath.NewRect(0, 0, c.width, c.height), uimath.ColorHex("#1B2027"), 0, zBack)
-	p.rect(b, light.page, 14, zFill)
+	p.rect(uimath.NewRect(0, 0, c.width, c.height), light.scrim, 0, zBack)
+	if c.ovKind == ovMainMenu {
+		c.drawMainMenu(p, b)
+		return
+	}
+	p.rect(b, light.modal, 14, zFill)
 	p.border(b, light.line, 1, 14, zFill)
 	if c.ovKind != ovMenu {
 		p.text(p.truncate(c.ovTitle, 16, b.Width-80), b.X+20, b.Y+16, 16, b.Width-80, light.text, zText)
@@ -223,6 +248,12 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 		return
 	case ovCompose:
 		c.drawComposeOverlay(p, b)
+		return
+	case ovSettings:
+		c.drawSettingsPanel(p, b)
+		return
+	case ovInfo:
+		c.drawInfoPanel(p, b)
 		return
 	case ovMenu:
 		for i, row := range c.ovRows {
@@ -279,7 +310,8 @@ func (c *Controller) drawOverlay(p *painter, full uimath.Rect) {
 
 func (c *Controller) overlayPages() int {
 	if c.ovKind == ovMenu || c.ovKind == ovCompose || c.ovKind == ovViewer ||
-		c.ovKind == ovThread || c.ovKind == ovDirectory || c.ovKind == ovSpaceGraph {
+		c.ovKind == ovThread || c.ovKind == ovDirectory || c.ovKind == ovSpaceGraph ||
+		c.ovKind == ovMainMenu || c.ovKind == ovInfo {
 		return 1
 	}
 	return (len(c.ovRows) + overlayRowsPerPage - 1) / overlayRowsPerPage
@@ -328,7 +360,7 @@ func (c *Controller) drawComposeOverlay(p *painter, b uimath.Rect) {
 
 func (c *Controller) drawViewer(p *painter, b uimath.Rect) {
 	area := uimath.NewRect(b.X+20, b.Y+56, b.Width-40, b.Height-120)
-	p.rect(area, uimath.ColorHex("#1B2027"), 8, zFill)
+	p.rect(area, light.viewer, 8, zFill)
 	if c.viewerTex == render.InvalidTexture {
 		if tex := c.textureFor(c.viewerMsg.Attachment, true, p); tex != render.InvalidTexture {
 			c.viewerTex = tex
@@ -358,6 +390,14 @@ func (c *Controller) clickOverlay(x, y float32) {
 		return
 	}
 	b := c.overlayBounds(c.width, c.height)
+	if c.ovKind == ovMainMenu {
+		if !inRect(x, y, b) {
+			c.closeOverlay()
+		} else {
+			c.clickMainMenu(x, y, b)
+		}
+		return
+	}
 	close := c.overlayCloseRect()
 	if inRect(x, y, close) && c.ovKind != ovLogin {
 		c.closeOverlay()
@@ -387,6 +427,9 @@ func (c *Controller) clickOverlay(x, y float32) {
 	}
 	if c.ovKind == ovViewer && inRect(x, y, c.overlayButtonRect(b, 1)) {
 		c.downloadAttachment(c.viewerMsg)
+		return
+	}
+	if c.ovKind == ovInfo && c.clickInfoPanel(x, y, b) {
 		return
 	}
 	if c.ovKind == ovThread && c.clickThread(x, y, b) {

@@ -36,7 +36,7 @@ func TestSettingsNormalizeRepairsHandEditedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := loadSettingsFrom(path)
-	if got.Theme != "light" || got.TextScale != 1 || got.Backend != "auto" {
+	if got.Theme != DefaultSettings().Theme || got.TextScale != 1 || got.Backend != "auto" {
 		t.Fatalf("normalize = %+v", got)
 	}
 	if err := os.WriteFile(path, []byte(`{broken`), 0600); err != nil {
@@ -71,12 +71,12 @@ func TestSettingsActionsApplyAndPersist(t *testing.T) {
 	c.settingsSaver = func(s Settings) error { saved = s; return nil }
 
 	c.settingsAction("theme")
-	if c.settings.Theme != "dark" || light != darkPalette {
-		t.Fatal("dark theme was not applied")
+	if c.settings.Theme != "light" || light != lightPalette {
+		t.Fatal("light theme was not applied")
 	}
 	c.settingsAction("theme")
-	if light != lightPalette {
-		t.Fatal("light theme was not restored")
+	if light != darkPalette {
+		t.Fatal("default night theme was not restored")
 	}
 	for _, key := range []string{"notifications", "send_typing", "auto_mark_read", "e2ee", "encrypt_local_history"} {
 		c.settingsAction(key)
@@ -85,7 +85,7 @@ func TestSettingsActionsApplyAndPersist(t *testing.T) {
 		c.settings.E2EE || !c.settings.EncryptLocalHistory {
 		t.Fatalf("toggles did not land: %+v", c.settings)
 	}
-	if saved.Theme != "light" || saved.EncryptLocalHistory != true {
+	if saved.Theme != "dark" || saved.EncryptLocalHistory != true {
 		t.Fatalf("saver did not receive final settings: %+v", saved)
 	}
 	c.settingsAction("reset")

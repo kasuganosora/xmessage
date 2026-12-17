@@ -34,7 +34,7 @@ func (c *Controller) drawPickerFrame(p *painter, b uimath.Rect) {
 	if b.IsEmpty() {
 		return
 	}
-	p.rect(uimath.NewRect(0, 0, c.width, c.height), uimath.ColorHex("#1B2027"), 0, zBack)
+	p.rect(uimath.NewRect(0, 0, c.width, c.height), light.scrim, 0, zBack)
 	p.rect(b, light.page, 14, zFill)
 	p.border(b, light.line, 1, 14, zFill)
 	p.text("选择附件", b.X+20, b.Y+16, 15, b.Width-80, light.text, zText)

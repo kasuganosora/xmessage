@@ -28,7 +28,7 @@ type Settings struct {
 
 func DefaultSettings() Settings {
 	return Settings{
-		Theme: "light", TextScale: 1, FontSDF: false,
+		Theme: "dark", TextScale: 1, FontSDF: false,
 		Notifications: true, NotifyPreview: true,
 		SendTyping: true, AutoMarkRead: true,
 		E2EE: true, MediaAutoDownload: true,
@@ -38,11 +38,11 @@ func DefaultSettings() Settings {
 }
 
 // normalize keeps a hand-edited (or older) settings file from producing a
-// broken UI: unknown themes fall back to light, scales are clamped.
+// broken UI: unknown themes fall back to the default, scales are clamped.
 func (s Settings) normalize() Settings {
 	d := DefaultSettings()
-	if s.Theme != "dark" {
-		s.Theme = "light"
+	if s.Theme != "light" {
+		s.Theme = d.Theme
 	}
 	if s.TextScale < 0.9 || s.TextScale > 1.4 {
 		s.TextScale = d.TextScale
