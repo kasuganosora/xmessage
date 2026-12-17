@@ -21,12 +21,12 @@ make run                  # 等价于 go run -tags goolm .
 go run -tags goolm .      # 没有任何凭据时自动进入演示模式
 ```
 
-v0.4.7 起 GoUI 才有 `AppOptions.FontSDF` 和 Metal 文字覆盖率修复；更早版本会把覆盖率当成 SDF 阈值化，字会发虚、笔画缺角。
+v0.4.7 起 GoUI 才有 `AppOptions.FontSDF` 和 Metal 文字覆盖率修复；更早版本会把覆盖率当成 SDF 阈值化，字会发虚、笔画缺角。macOS、Linux、Windows 三平台的编译与产物见下面的「跨平台构建与 CI」。
 
 如果要同时改 GoUI 和本客户端，可在本地自建 `go.work` 指向同级的 `../ui`（该文件被 `.gitignore` 忽略，不会进仓库，也不会影响独立 clone）：
 
 ```
-go 1.25.0
+go 1.26.0
 
 use (
 	.
@@ -112,7 +112,8 @@ go run -tags goolm . -logout
 
 ```
 main.go              参数、登录、会话保存、多账号、启动窗口、加密初始化
-Makefile             固化 -tags goolm 的构建/测试命令
+Makefile             固化 -tags goolm 的构建/测试命令与 make cross 交叉编译
+.github/workflows/build.yml 三平台原生构建 + 测试 + 交叉编译矩阵
 matrix/
   client.go          Matrix Client-Server API 的一个小子集
   api.go             历史、房间管理、account_data、push rules、目录、presence 等端点
@@ -203,6 +204,7 @@ make test                     # 协议 + 状态 + 视觉分三个进程跑，避
 make race                     # 并发检查
 go test -tags goolm ./panel -run TestVisual -count=1   # 重新生成截图
 make build
+make cross                    # 一次编出 5 个平台/架构产物到 dist/（见下节）
 ```
 
 视觉测试会用真实的离屏窗口、渲染后端和字体引擎跑一帧，截图存在 `panel/testdata/screenshots/`：
@@ -219,6 +221,37 @@ make build
 需要离屏窗口的测试统一以 `TestVisual` 开头，`make test` / `make race` 会把它们单独放到一个进程里跑（AppKit 要求 `NSWindow` 在主线程实例化）。纯状态与命中区域测试用 `headlessEnv`：同一棵 widget tree、同一套 Layout，但不创建原生窗口和字体后端，所以 `-race` 下不会再撞上 AppKit 断言。
 
 macOS AppKit 偶发报「NSWindow 只能在主线程实例化」，这是测试窗口在非主线程创建时的平台限制，`-race` 下更容易触发。`make race` 因此分三步：`matrix` 包全程 `-race`、`panel` 的非视觉测试 `-race`、视觉测试不加 `-race`；纯状态测试不创建窗口，不会触发该问题。视觉测试偶发崩溃时重跑一次即可。
+
+## 跨平台构建与 CI
+
+`.github/workflows/build.yml` 在推到 `main`、PR 和手动触发（`workflow_dispatch`）时跑两个 job：
+
+| Job | 做什么 |
+| --- | --- |
+| `native` | macOS / Linux / Windows 各自在原生 runner 上 `go build -tags goolm ./...`、`go vet -unsafeptr=false`、`go test`（协议 / 状态 / 主包，以及 `panel` 的非视觉用例），再构建带 `-trimpath -ldflags '-s -w'` 的发布二进制，用 `-list-accounts` 做一次不开窗口的冒烟，最后上传 artifact |
+| `cross` | 在 Linux 上交叉编译 5 个 `GOOS/GOARCH` 组合，覆盖原生 runner 之外的架构；只编译不运行 |
+
+构建全程 `CGO_ENABLED=0` + `GOWORK=off`：不需要 libolm、C 编译器或本地 `go.work`，等价于独立 clone（`go.work` 本来就被 `.gitignore` 忽略）。`-tags goolm` 让 mautrix 用纯 Go Olm；GoUI 的平台渲染 / 字体库是运行时通过 purego / syscall 动态加载的，所以编译期不需要平台 SDK。Windows job 用 Git Bash 跑命令，三个平台共用同一套脚本。
+
+| 平台 | 支持架构 | 交叉编译产物 |
+| --- | --- | --- |
+| macOS | amd64 / arm64 | `matrix-client-darwin-amd64` / `matrix-client-darwin-arm64` |
+| Linux | amd64 / arm64 | `matrix-client-linux-amd64` / `matrix-client-linux-arm64` |
+| Windows | amd64 | `matrix-client-windows-amd64.exe`（同包附 `libfreetype.dll`） |
+
+原生 runner 的 artifact 名不带架构后缀：`matrix-client-darwin` / `matrix-client-linux` / `matrix-client-windows`。每次构建在 Actions 页面的 Artifacts 里下载即可。
+
+`make cross` 一条命令就能把上表 5 个产物全编到 `dist/`（目录被 `.gitignore` 忽略），并把 Windows 需要的 `libfreetype.dll` 一起复制过去；矩阵与 CI 的 `cross` job 保持一致。单条手动交叉编译（不需要对应平台的机器）：
+
+```bash
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags goolm -o matrix-client.exe .
+CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -tags goolm -o matrix-client .
+CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -tags goolm -o matrix-client .
+```
+
+运行期系统依赖：Linux 需要 `libfreetype.so.6`（Debian/Ubuntu 装 `libfreetype6`，Fedora 装 `freetype`）与可用的 OpenGL / X11 环境；Windows 要让 `libfreetype.dll` 和 exe 同目录（CI 产物已打包，手动构建可从 GoUI 模块的 `font/freetype/libfreetype.dll` 复制）；macOS 用系统字体与 Metal / GL 后端，无需额外安装。`-backend auto` 会挑当前平台可用的后端。
+
+CI 里 `TestVisual` 只在 macOS 跑（要创建真实离屏窗口并比对截图），其它平台的 `panel` 非视觉用例靠 `headlessEnv` 全跑；`TestReal*` 真机用例默认 Skip，不进 CI。
 
 ## 现在涵盖的 Matrix 能力
 
@@ -358,4 +391,5 @@ go test -tags goolm ./matrix . -run '^TestReal' -count=1 -timeout 20m
 - 拖拽式层级编辑器的候选只来自本地已加入房间（拖拽手势在自绘浮层里，不是系统级跨窗口拖放）；目录筛选面板的房间类型依赖服务端支持 `filter.room_types`，老服务端可能忽略该条件。
 - 服务端全文检索依赖 homeserver 开启并索引 `/search`，且只覆盖明文房间；`order_by=rank` 等高级排序、`groupings` 分组和跨已离开房间的检索没有进 UI。本地搜索索引和本地历史加密都是设备本地能力，不跨设备同步。
 - 设置文件加密是**设备本地的静态加密**：`settings.key` 与 `settings.json` 同目录、同权限，能防随手查看与只拷贝 `settings.json` 的备份，但能读该用户配置目录的进程也能读密钥；没有接系统钥匙串 / 硬件密钥，也不跨设备同步。
+- Windows ARM64 目前编译不了：`github.com/kasuganosora/ui v0.4.7` 的 FreeType 结构体偏移量只有 `windows && amd64`（`font/freetype/offsets_windows_amd64.go`），换到 arm64 会报 `undefined: offFaceSize` 一类错误，需要上游库补对应 offsets。三平台 CI 矩阵因此只覆盖 Windows amd64。
 - 演示模式的示例会话和自动回复只是为了看布局，不代表真实服务器行为。

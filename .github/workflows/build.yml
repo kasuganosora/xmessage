@@ -1,0 +1,139 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# goolm keeps mautrix on its pure-Go Olm implementation (no libolm / cgo).
+# CGO_ENABLED=0 makes every target a static, portable binary; GoUI loads the
+# platform rendering/font libraries dynamically through purego / syscall.
+# GOWORK=off mirrors a standalone clone: go.work is a local-only workspace
+# file pointing at ../ui and is gitignored.
+env:
+  CGO_ENABLED: "0"
+  GOWORK: "off"
+
+jobs:
+  # Native build + vet + test + downloadable binary for each desktop platform.
+  native:
+    name: ${{ matrix.name }} (native)
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        # Git Bash is available on windows-latest, so every platform can use
+        # the same commands and the same path separators.
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            runner: macos-latest
+            artifact: matrix-client-darwin
+            binary: matrix-client
+          - name: Linux
+            runner: ubuntu-latest
+            artifact: matrix-client-linux
+            binary: matrix-client
+          - name: Windows
+            runner: windows-latest
+            artifact: matrix-client-windows
+            binary: matrix-client.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go version
+        run: go version
+
+      - name: Compile all packages
+        run: go build -tags goolm ./...
+
+      - name: Vet
+        # unsafeptr is off for the AppKit drop bridge: purego returns C
+        # addresses as uintptr and the bridge converts them back to read
+        # Objective-C strings. Every other analyser stays on.
+        run: go vet -unsafeptr=false -tags goolm ./...
+
+      - name: Test protocol, state and host
+        run: go test -tags goolm ./matrix . -count=1
+
+      - name: Test panel (headless)
+        run: go test -tags goolm ./panel -run 'Test[^V]' -count=1
+
+      - name: Test panel (offscreen visual golden)
+        # TestVisual creates a real offscreen window / render backend; that
+        # path is only exercised on macOS in CI. headlessEnv covers the rest
+        # of the panel suite on every platform above.
+        if: runner.os == 'macOS'
+        run: go test -tags goolm ./panel -run TestVisual -count=1
+
+      - name: Build binary
+        run: go build -tags goolm -trimpath -ldflags '-s -w' -o dist/${{ matrix.binary }} .
+
+      - name: Bundle Windows FreeType DLL
+        # GoUI resolves libfreetype.dll next to the executable at runtime.
+        # go build does not copy it out of the module cache.
+        if: runner.os == 'Windows'
+        run: cp "$(go list -m -f '{{.Dir}}' github.com/kasuganosora/ui)/font/freetype/libfreetype.dll" dist/
+
+      - name: Smoke test binary (no window)
+        # -list-accounts only reads the local config directory and exits,
+        # so it verifies the executable starts without opening a GUI.
+        run: ./dist/${{ matrix.binary }} -list-accounts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+
+  # Cover the architectures the native runners do not provide. This is a
+  # compile-only job: cross-built binaries cannot be executed here.
+  cross:
+    name: Cross-compile ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: windows, goarch: amd64, ext: .exe }
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compile all packages
+        run: go build -tags goolm ./...
+
+      - name: Build binary
+        run: go build -tags goolm -trimpath -ldflags '-s -w' -o dist/matrix-client-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} .
+
+      - name: Bundle Windows FreeType DLL
+        if: matrix.goos == 'windows'
+        run: cp "$(go list -m -f '{{.Dir}}' github.com/kasuganosora/ui)/font/freetype/libfreetype.dll" dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-client-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/
+          if-no-files-found: error

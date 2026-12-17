@@ -6,6 +6,9 @@
 go.work
 go.work.sum
 
+# Cross-compiled binaries from make cross
+dist/
+
 # macOS / editor
 .DS_Store
 *.swp
