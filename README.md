@@ -212,7 +212,7 @@ make build
 - `telegram_sdf.png` — 1280×800，开启 SDF 字形图集后的同一布局
 - `telegram_picker.png` — 1280×800，附件选择器浮层（用固定 fixture 目录）
 
-测试还会检查三个栏都不是空白、`computeFrame` 在各尺寸下不产生负宽度、气泡底部锚定正确、滚轮方向和按钮命中区域正确。登录 / 设置 / 验证 / 话题 / 推送规则 / 空间批量管理 / 目录筛选 / 拖拽式层级编辑器 / 双模式搜索这些浮层用纯状态测试覆盖 rows、分页、按钮命中区域、输入控件跟随字段、拖拽手势落点、关闭时输入复位和动作分发，不额外生成截图。协议层用 `httptest` 锁住 wire shape（`/search` 的 `filter.rooms`、`/publicRooms` 的 `room_types`、`/pushrules` upsert、话题订阅与已读回执），异步 UI 回调统一断言「先 `postUI`、再由 `Layout` 消费」；设置文件加密用临时目录验证密文形状、nonce 不复用、缺密钥/改密文的明确报错与明文回退。
+测试还会检查三个栏都不是空白、`computeFrame` 在各尺寸下不产生负宽度、气泡底部锚定正确、滚轮方向和按钮命中区域正确。登录 / 设置 / 验证 / 话题 / 推送规则 / 空间批量管理 / 目录筛选 / 拖拽式层级编辑器 / 双模式搜索这些浮层用纯状态测试覆盖 rows、分页、按钮命中区域、输入控件跟随字段、拖拽手势落点、关闭时输入复位和动作分发，不额外生成截图。协议层用 `httptest` 锁住 wire shape（`/search` 的 `filter.rooms`、`/publicRooms` 的 `room_types`、`/pushrules` upsert、话题订阅与已读回执），异步 UI 回调统一断言「先 `postUI`、再由 `Layout` 消费」；`panel/ui_thread_test.go` 还做源码级守卫，解析每个 `go func` 字面量、禁止在 `postUI` 闭包之外直接读写 widget tree 或 UI 状态（worker 侧统一走 `toastAsync` / `openListAsync` / `setOverlayRowsAsync` / `markDirtyAsync`）；浮层结果还带 `ovSeq` 代次号，请求在浮层被关闭或替换后才返回时直接丢弃，不会把旧面板重新弹出；设置文件加密用临时目录验证密文形状、nonce 不复用、缺密钥/改密文的明确报错与明文回退。
 
 视觉测试把演示数据的时钟和相对时间标签的时钟都固定到同一个时刻（`LoadDemoAt` + `labelNow`），所以连续跑两次得到的 PNG 是逐字节一致的；否则消息时间戳跟着 `time.Now()` 漂移，每次跑测试都会把 golden 改成一份新噪声。
 
@@ -348,7 +348,7 @@ go test -tags goolm ./matrix . -run '^TestReal' -count=1 -timeout 20m
 
 基础链路也可以设 `MATRIX_TEST_TOKEN` 复用已有设备直登，避免共享测试服务器反复 `/login` 触发限流；登录本身会按 `retry_after_ms` 重试。测试里的建房间/加入会按 `retry_after_ms` 重试，但同一对设备短时间内反复跑仍会耗尽 Synapse 的房间创建配额，这种情况下换一对新设备或可丢弃的服务器即可。state 目录按 `device_id` 分，同一设备反复跑必须复用同一目录；如果删了它而服务端仍登记该设备的旧密钥，启动时会直接报一次性密钥冲突，这是状态损坏的明确信号，换新设备重跑即可。
 
-全套 `TestReal*` 连跑会连续写 state、资料和 presence，客户端的幂等 PUT 会按 `retry_after_ms` 自动重试，所以 `-run '^TestReal'` 也能整体通过。`TestRealRoomGovernance` 在 Synapse 默认配置下会记一条「服务端不允许发布到目录」，这不是客户端失败：要测发布端点需给该服务器配置 `room_list_publication_rules`。空间层级端点走 `/_matrix/client/v1/.../hierarchy`，用 Synapse 源码里的 `PATTERNS` 核对过稳定化后的路径。
+全套 `TestReal*` 连跑会连续写 state、资料和 presence，客户端的幂等 PUT 会按 `retry_after_ms` 自动重试，所以 `-run '^TestReal'` 也能整体通过。`TestRealRoomGovernance` 在 Synapse 默认配置下会记一条「服务端不允许发布到目录」，这不是客户端失败：要测发布端点需给该服务器配置 `room_list_publication_rules`。空间层级端点走 `/_matrix/client/v1/.../hierarchy`，用 Synapse 源码里的 `PATTERNS` 核对过稳定化后的路径。同一设备反复跑会把服务端的一次性密钥堆到 500 把上限，`TestRealKeyBackupWrite` 因此用 `ShareKeys(ctx, -1)` 先向服务端查真实计数，让 mautrix 自行进入修复流程，而不是假设计数为 0 再传 50 把触发 `M_TOO_LARGE`。
 
 ## 剩余边界
 

@@ -151,7 +151,7 @@ func (c *Controller) sendMultiline() {
 			room := c.selected
 			go func() {
 				if _, err := c.session.SendReply(c.ctx, room, text, to); err != nil {
-					c.showToast("回复失败：" + err.Error())
+					c.toastAsync("回复失败：" + err.Error())
 				}
 			}()
 			return
@@ -163,7 +163,7 @@ func (c *Controller) sendMultiline() {
 		if c.session != nil && !c.demo {
 			go func() {
 				if err := c.session.EditEvent(c.ctx, room, id, text); err != nil {
-					c.showToast("编辑失败：" + err.Error())
+					c.toastAsync("编辑失败：" + err.Error())
 				}
 			}()
 			return
@@ -181,7 +181,7 @@ func (c *Controller) sendMultiline() {
 	room := c.selected
 	go func() {
 		if err := c.session.Send(c.ctx, room, text); err != nil {
-			c.showToast("发送失败：" + err.Error())
+			c.toastAsync("发送失败：" + err.Error())
 		}
 	}()
 }
@@ -218,9 +218,9 @@ func (c *Controller) activateRow(row overlayRow) {
 		id := strings.TrimPrefix(key, "join:")
 		go func() {
 			if _, err := c.session.JoinRoom(c.ctx, id); err != nil {
-				c.showToast("加入失败：" + err.Error())
+				c.toastAsync("加入失败：" + err.Error())
 			} else {
-				c.showToast("已加入房间")
+				c.toastAsync("已加入房间")
 			}
 		}()
 		c.closeOverlay()
@@ -239,9 +239,9 @@ func (c *Controller) roomAction(action, value string) {
 	run := func(fn func() error, ok string) {
 		go func() {
 			if err := fn(); err != nil {
-				c.showToast("操作失败：" + err.Error())
+				c.toastAsync("操作失败：" + err.Error())
 			} else {
-				c.showToast(ok)
+				c.toastAsync(ok)
 			}
 		}()
 	}
@@ -275,13 +275,15 @@ func (c *Controller) roomAction(action, value string) {
 				id, err = c.session.CreateRoom(c.ctx, name, "", direct, invite, enc)
 			}
 			if err != nil {
-				c.showToast("创建失败：" + err.Error())
+				c.toastAsync("创建失败：" + err.Error())
 				return
 			}
-			c.selected = id
-			c.showToast("房间已创建")
-			c.closeOverlay()
-			c.refresh()
+			c.postUI(func() {
+				c.selected = id
+				c.closeOverlay()
+				c.refresh()
+			})
+			c.toastAsync("房间已创建")
 		}()
 	case "join":
 		if trimmed == "" {
@@ -290,10 +292,10 @@ func (c *Controller) roomAction(action, value string) {
 		}
 		go func() {
 			if _, err := c.session.JoinRoom(c.ctx, trimmed); err != nil {
-				c.showToast("加入失败：" + err.Error())
+				c.toastAsync("加入失败：" + err.Error())
 			} else {
-				c.showToast("已加入房间")
-				c.closeOverlay()
+				c.postUI(c.closeOverlay)
+				c.toastAsync("已加入房间")
 			}
 		}()
 	case "sendpath":
@@ -360,7 +362,7 @@ func (c *Controller) messageAction(action string) {
 		room, id := c.selected, m.ID
 		go func() {
 			if err := c.session.RedactEvent(c.ctx, room, id); err != nil {
-				c.showToast("撤回失败：" + err.Error())
+				c.toastAsync("撤回失败：" + err.Error())
 			}
 		}()
 	case "react":
@@ -370,7 +372,7 @@ func (c *Controller) messageAction(action string) {
 		room, id := c.selected, m.ID
 		go func() {
 			if err := c.session.ReactEvent(c.ctx, room, id, "👍"); err != nil {
-				c.showToast("回应失败：" + err.Error())
+				c.toastAsync("回应失败：" + err.Error())
 			}
 		}()
 	case "copy":

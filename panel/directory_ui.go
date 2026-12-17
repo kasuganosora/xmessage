@@ -225,6 +225,10 @@ func (c *Controller) showPublicRoomsFiltered(since string) {
 		return
 	}
 	query := c.dirFilter.query(since)
+	// Snapshot UI-owned state before the worker starts: dirFilter is mutated by
+	// overlay clicks on the Layout thread, so reading it here would race.
+	typeLabel := c.dirFilter.typeLabel()
+	epoch := c.ovEpoch()
 	go func() {
 		page, err := c.session.PublicRoomsFiltered(c.ctx, query)
 		if err != nil {
@@ -235,7 +239,7 @@ func (c *Controller) showPublicRoomsFiltered(since string) {
 		rows = append(rows, overlayRow{
 			Key: "dir:filter", Label: "⚙ 修改筛选",
 			Sub: "服务器 " + nonEmpty(query.Server, "本服务器") + " · " +
-				nonEmpty(query.Search, "全部关键词") + " · " + c.dirFilter.typeLabel() +
+				nonEmpty(query.Search, "全部关键词") + " · " + typeLabel +
 				" · 每页 " + itoa(query.Limit) + " 条",
 		})
 		for _, r := range page.Chunk {
@@ -257,6 +261,6 @@ func (c *Controller) showPublicRoomsFiltered(since string) {
 		if len(rows) == 1 {
 			rows = append(rows, overlayRow{Key: "hint", Label: "没有匹配的公开房间"})
 		}
-		c.postUI(func() { c.openList("公开房间目录", rows) })
+		c.publishUI(epoch, func() { c.openList("公开房间目录", rows) })
 	}()
 }

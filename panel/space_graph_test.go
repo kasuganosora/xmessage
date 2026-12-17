@@ -249,3 +249,39 @@ func TestSpaceGraphRemoveLinkAndNavigation(t *testing.T) {
 		t.Fatal("back button did not open the batch sheet")
 	}
 }
+
+// A drag released outside the overlay surface synthesizes no MouseClick. The
+// suppression flag left behind must not swallow the next genuine click.
+func TestSpaceGraphStaleSuppressClickDoesNotSwallowNextClick(t *testing.T) {
+	_, _, c, _ := spaceGraphFixture(t)
+	c.showSpaceGraph()
+	b := c.overlayBounds(c.width, c.height)
+	from := c.spaceCandidateRect(b, 0)
+	c.spaceGraphMouseDown(from.X+20, from.Y+20)
+	c.spaceGraphMouseMove(b.X-120, b.Y-120)
+	c.spaceGraphMouseUp(b.X-120, b.Y-120)
+	if !c.spaceGraph.suppressClick {
+		t.Fatal("drag release did not arm click suppression")
+	}
+
+	next := c.spaceGraphPageRect(b, 1)
+	c.spaceGraphMouseDown(next.X+2, next.Y+2)
+	if c.spaceGraph.suppressClick {
+		t.Fatal("stale suppression survived the next press")
+	}
+	if !c.clickSpaceGraph(next.X+2, next.Y+2, b) || c.spaceGraph.page != 1 {
+		t.Fatal("next real click was swallowed")
+	}
+
+	// The drag's own synthetic click is still suppressed when it does arrive.
+	c.spaceGraphMouseDown(from.X+20, from.Y+20)
+	to := c.spaceZoneRect(b, spaceZoneChild)
+	c.spaceGraphMouseMove(to.X+40, to.Y+50)
+	c.spaceGraphMouseUp(to.X+40, to.Y+50)
+	if !c.spaceGraph.suppressClick || !c.clickSpaceGraph(to.X+40, to.Y+50, b) {
+		t.Fatal("drag's synthetic click was not suppressed")
+	}
+	if c.spaceGraph.suppressClick {
+		t.Fatal("suppression flag was not consumed")
+	}
+}

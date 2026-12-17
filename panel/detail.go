@@ -221,7 +221,7 @@ func (c *Controller) setPinned(roomID string, on bool) {
 	if c.session != nil {
 		go func() {
 			if err := c.session.SetPinned(c.ctx, roomID, on); err != nil {
-				c.showToast("置顶未同步：" + err.Error())
+				c.toastAsync("置顶未同步：" + err.Error())
 			}
 		}()
 	}
@@ -233,7 +233,7 @@ func (c *Controller) setMuted(roomID string, muted bool) {
 	if c.session != nil {
 		go func() {
 			if err := c.session.SetMuted(c.ctx, roomID, muted); err != nil {
-				c.showToast("免打扰未同步：" + err.Error())
+				c.toastAsync("免打扰未同步：" + err.Error())
 			}
 		}()
 	}

@@ -38,10 +38,11 @@ func (c *Controller) showAliasOptions() {
 
 func (c *Controller) showRoomTags() {
 	room := c.selected
+	epoch := c.ovEpoch()
 	go func() {
 		tags, err := c.session.RoomTags(c.ctx, room)
 		if err != nil {
-			c.showToast("读取标签失败：" + err.Error())
+			c.toastAsync("读取标签失败：" + err.Error())
 			return
 		}
 		rows := []overlayRow{
@@ -59,16 +60,17 @@ func (c *Controller) showRoomTags() {
 		if len(keys) == 0 {
 			rows = append(rows, overlayRow{Key: "hint", Label: "没有房间标签"})
 		}
-		c.openList("房间标签", rows)
+		c.openListAsync(epoch, "房间标签", rows)
 	}()
 }
 
 func (c *Controller) showBans() {
 	room := c.selected
+	epoch := c.ovEpoch()
 	go func() {
 		bans, err := c.session.RoomBans(c.ctx, room)
 		if err != nil {
-			c.showToast("读取封禁列表失败：" + err.Error())
+			c.toastAsync("读取封禁列表失败：" + err.Error())
 			return
 		}
 		rows := []overlayRow{
@@ -86,16 +88,17 @@ func (c *Controller) showBans() {
 		if len(bans) == 0 {
 			rows = append(rows, overlayRow{Key: "hint", Label: "没有被封禁的成员"})
 		}
-		c.openList("封禁列表", rows)
+		c.openListAsync(epoch, "封禁列表", rows)
 	}()
 }
 
 func (c *Controller) showHierarchy() {
 	room := c.selected
+	epoch := c.ovEpoch()
 	go func() {
 		rooms, err := c.session.SpaceHierarchy(c.ctx, room)
 		if err != nil {
-			c.showToast("读取空间层级失败：" + err.Error())
+			c.toastAsync("读取空间层级失败：" + err.Error())
 			return
 		}
 		rows := []overlayRow{
@@ -116,19 +119,20 @@ func (c *Controller) showHierarchy() {
 		if len(rooms) == 0 {
 			rows = append(rows, overlayRow{Key: "hint", Label: "没有子房间"})
 		}
-		c.openList("空间层级", rows)
+		c.openListAsync(epoch, "空间层级", rows)
 	}()
 }
 
 func (c *Controller) showUpgradeVersions() {
+	r, ok := c.SelectedRoom()
+	if !ok {
+		return
+	}
+	epoch := c.ovEpoch()
 	go func() {
 		versions, def, err := c.session.RoomVersions(c.ctx)
 		if err != nil {
-			c.showToast("读取房间版本失败：" + err.Error())
-			return
-		}
-		r, ok := c.SelectedRoom()
-		if !ok {
+			c.toastAsync("读取房间版本失败：" + err.Error())
 			return
 		}
 		rows := []overlayRow{
@@ -146,16 +150,17 @@ func (c *Controller) showUpgradeVersions() {
 		if len(versions) == 0 {
 			rows = append(rows, overlayRow{Key: "hint", Label: "服务端未公布可用版本"})
 		}
-		c.openList("升级房间版本", rows)
+		c.openListAsync(epoch, "升级房间版本", rows)
 	}()
 }
 
 func (c *Controller) showStateEvents() {
 	room := c.selected
+	epoch := c.ovEpoch()
 	go func() {
 		evs, err := c.session.RoomStateEvents(c.ctx, room)
 		if err != nil {
-			c.showToast("读取状态事件失败：" + err.Error())
+			c.toastAsync("读取状态事件失败：" + err.Error())
 			return
 		}
 		rows := []overlayRow{
@@ -175,6 +180,6 @@ func (c *Controller) showStateEvents() {
 			rows = append(rows, overlayRow{Key: "hint", Label: key,
 				Sub: strings.TrimSpace(fmt.Sprint(ev.Sender))})
 		}
-		c.openList("完整状态事件", rows)
+		c.openListAsync(epoch, "完整状态事件", rows)
 	}()
 }

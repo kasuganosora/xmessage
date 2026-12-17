@@ -73,6 +73,9 @@ func (c *Controller) serverSearchRows(query string) []overlayRow {
 		return rows
 	}
 	for _, h := range c.srvSearch.hits {
+		if h.EventID == "" || h.RoomID == "" {
+			continue // no /context anchor: never show a dead jump row
+		}
 		body := strings.ReplaceAll(h.Body, "\n", " ")
 		label := nonEmpty(h.Sender, "未知发送者") + "：" + body
 		sub := h.RoomID + " · " + matrix.DayKey(h.TS) + " " + clockTime(h.TS)

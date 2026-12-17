@@ -117,3 +117,29 @@ func TestSearchMessagesServerErrorsAndValidation(t *testing.T) {
 		t.Fatalf("M_UNRECOGNIZED = %v", err)
 	}
 }
+
+// Results without an event ID (or room ID) cannot be opened with /context.
+// They must not reach the UI as dead "goto:room|" rows.
+func TestSearchMessagesServerDropsUnjumpableHits(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte(`{"search_categories":{"room_events":{` +
+			`"count":3,"results":[` +
+			`{"rank":3,"result":{"room_id":"!r:example.org","content":{"body":"no event id"}}},` +
+			`{"rank":2,"result":{"event_id":"$noroom","content":{"body":"no room id"}}},` +
+			`{"rank":1,"result":{"event_id":"$ok","room_id":"!r:example.org",` +
+			`"sender":"@b:example.org","origin_server_ts":1,` +
+			`"content":{"body":"needle"}}}]}}}`))
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.SearchMessagesServer(context.Background(), SearchQuery{Term: "needle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].EventID != "$ok" || res.Hits[0].RoomID != "!r:example.org" {
+		t.Fatalf("hits = %+v", res.Hits)
+	}
+}

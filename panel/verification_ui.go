@@ -133,9 +133,9 @@ func (c *Controller) verifyButton(i int) {
 	run := func(fn func() error, ok string) {
 		go func() {
 			if err := fn(); err != nil {
-				c.showToast("验证失败：" + err.Error())
+				c.toastAsync("验证失败：" + err.Error())
 			} else if ok != "" {
-				c.showToast(ok)
+				c.toastAsync(ok)
 			}
 		}()
 	}

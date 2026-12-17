@@ -33,9 +33,9 @@ func (c *Controller) loadMoreHistory() {
 		c.hist.pending = err == nil && n > 0
 		c.hist.Unlock()
 		if err != nil {
-			c.showToast("加载历史失败：" + err.Error())
+			c.toastAsync("加载历史失败：" + err.Error())
 		}
-		c.tree.MarkDirty(c.tree.Root())
+		c.markDirtyAsync()
 	}()
 }
 

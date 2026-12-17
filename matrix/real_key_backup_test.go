@@ -42,7 +42,10 @@ func TestRealKeyBackupWrite(t *testing.T) {
 	// A freshly generated Olm account is not visible to /keys/query until
 	// its device keys and one-time keys have been uploaded. The normal sync
 	// loop does this from the OTK count; this test has no sync loop.
-	if err := cr.machine.ShareKeys(ctx, 0); err != nil {
+	// Pass -1 so mautrix asks the server for the real OTK count: repeated
+	// real runs can leave this device at the server's 500-key cap, where
+	// assuming 0 uploads another 50 keys and gets M_TOO_LARGE.
+	if err := cr.machine.ShareKeys(ctx, -1); err != nil {
 		t.Fatalf("share device keys: %v", err)
 	}
 	if key, err := cr.SetupCrossSigning(ctx); err != nil {

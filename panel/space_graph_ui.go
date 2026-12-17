@@ -134,7 +134,14 @@ func (c *Controller) hitSpaceZone(x, y float32, b uimath.Rect) int {
 }
 
 func (c *Controller) spaceGraphMouseDown(x, y float32) {
-	if c.ovKind != ovSpaceGraph || c.spaceGraph.pending {
+	if c.ovKind != ovSpaceGraph {
+		return
+	}
+	// A drag that ends off the overlay surface produces no synthetic click,
+	// so its suppressClick flag would otherwise swallow the *next* real
+	// click. Every new press starts a fresh gesture.
+	c.spaceGraph.suppressClick = false
+	if c.spaceGraph.pending {
 		return
 	}
 	b := c.overlayBounds(c.width, c.height)

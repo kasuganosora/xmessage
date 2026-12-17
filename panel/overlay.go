@@ -141,6 +141,9 @@ func (c *Controller) placeOverlay(w, h float32) {
 }
 
 func (c *Controller) openOverlay(kind int, title string) {
+	if !c.publishing {
+		c.ovSeq++
+	}
 	c.pickerOpen = false
 	c.ovKind, c.ovTitle = kind, title
 	c.ovPage = 0
@@ -153,6 +156,9 @@ func (c *Controller) openOverlay(kind int, title string) {
 }
 
 func (c *Controller) closeOverlay() {
+	if !c.publishing {
+		c.ovSeq++
+	}
 	if c.ovKind == ovThread {
 		c.modalInput.SetPlaceholder("输入…")
 		c.modalInput.SetValue("")

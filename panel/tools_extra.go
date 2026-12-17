@@ -107,9 +107,9 @@ func (c *Controller) runAsync(fn func() error, ok string) {
 	c.closeOverlay()
 	go func() {
 		if err := fn(); err != nil {
-			c.showToast("操作失败：" + err.Error())
+			c.toastAsync("操作失败：" + err.Error())
 		} else {
-			c.showToast(ok)
+			c.toastAsync(ok)
 		}
 	}()
 }
@@ -229,23 +229,26 @@ func (c *Controller) handleInvite(op, roomID string) {
 			err = c.session.RejectInvite(c.ctx, roomID)
 		}
 		if err != nil {
-			c.showToast("操作失败：" + err.Error())
+			c.toastAsync("操作失败：" + err.Error())
 			return
 		}
-		if op == "accept" {
-			c.selected = roomID
-		}
-		c.refresh()
-		c.showToast("邀请已" + map[bool]string{true: "接受", false: "拒绝"}[op == "accept"])
+		c.postUI(func() {
+			if op == "accept" {
+				c.selected = roomID
+			}
+			c.refresh()
+		})
+		c.toastAsync("邀请已" + map[bool]string{true: "接受", false: "拒绝"}[op == "accept"])
 	}()
 }
 
 func (c *Controller) showMembersAsRows(action string) {
 	room := c.selected
+	epoch := c.ovEpoch()
 	go func() {
 		members, err := c.session.Members(c.ctx, room)
 		if err != nil {
-			c.showToast("读取成员失败：" + err.Error())
+			c.toastAsync("读取成员失败：" + err.Error())
 			return
 		}
 		rows := make([]overlayRow, 0, len(members))
@@ -259,15 +262,16 @@ func (c *Controller) showMembersAsRows(action string) {
 		if len(rows) == 0 {
 			rows = []overlayRow{{Key: "hint", Label: "没有成员"}}
 		}
-		c.openList("房间成员", rows)
+		c.openListAsync(epoch, "房间成员", rows)
 	}()
 }
 
 func (c *Controller) showUserDirectory(term string) {
+	epoch := c.ovEpoch()
 	go func() {
 		users, err := c.session.SearchUsers(c.ctx, term, 20)
 		if err != nil {
-			c.showToast("查找失败：" + err.Error())
+			c.toastAsync("查找失败：" + err.Error())
 			return
 		}
 		rows := make([]overlayRow, 0, len(users))
@@ -281,7 +285,7 @@ func (c *Controller) showUserDirectory(term string) {
 		if len(rows) == 0 {
 			rows = []overlayRow{{Key: "hint", Label: "没有匹配的用户"}}
 		}
-		c.openList("查找用户", rows)
+		c.openListAsync(epoch, "查找用户", rows)
 	}()
 }
 
@@ -290,10 +294,13 @@ func (c *Controller) openUserProfile(userID string) {
 		return
 	}
 	c.openList("用户资料", []overlayRow{{Key: "hint", Label: "正在读取资料…"}})
+	_, inRoom := c.SelectedRoom()
+	showRoomActions := inRoom && !c.demo
+	epoch := c.ovEpoch()
 	go func() {
 		name, avatar, err := c.session.UserProfile(c.ctx, userID)
 		if err != nil {
-			c.showToast("读取资料失败：" + err.Error())
+			c.toastAsync("读取资料失败：" + err.Error())
 			return
 		}
 		presence, _ := c.session.Presence(c.ctx, userID)
@@ -313,7 +320,7 @@ func (c *Controller) openUserProfile(userID string) {
 			{Key: "list:copy|" + userID, Label: "复制用户 ID"},
 			{Key: "verify:" + userID, Label: "交互式验证此用户", Sub: "SAS / emoji 比对设备密钥"},
 		}
-		if _, ok := c.SelectedRoom(); ok && !c.demo {
+		if showRoomActions {
 			rows = append(rows,
 				overlayRow{Key: "list:kick|" + userID, Label: "移出当前房间"},
 				overlayRow{Key: "list:ban|" + userID, Label: "封禁该用户"},
@@ -321,8 +328,11 @@ func (c *Controller) openUserProfile(userID string) {
 				overlayRow{Key: "gov:poweruser|" + userID, Label: "设置该成员权限",
 					Sub: "点选新的权限等级"})
 		}
-		c.ovTitle = label
-		c.setOverlayRows(append([]overlayRow{{Key: "hint", Label: label, Sub: strings.Join(sub, " · ")}}, rows...))
+		published := append([]overlayRow{{Key: "hint", Label: label, Sub: strings.Join(sub, " · ")}}, rows...)
+		c.publishUI(epoch, func() {
+			c.ovTitle = label
+			c.setOverlayRows(published)
+		})
 	}()
 }
 
@@ -347,20 +357,23 @@ func (c *Controller) startDM(userID string) {
 	go func() {
 		id, err := c.session.CreateRoom(c.ctx, "", "", true, []string{userID}, false)
 		if err != nil {
-			c.showToast("发起私聊失败：" + err.Error())
+			c.toastAsync("发起私聊失败：" + err.Error())
 			return
 		}
-		c.selected = id
-		c.refresh()
-		c.showToast("私聊已创建")
+		c.postUI(func() {
+			c.selected = id
+			c.refresh()
+		})
+		c.toastAsync("私聊已创建")
 	}()
 }
 
 func (c *Controller) showPinnedList(room string) {
+	epoch := c.ovEpoch()
 	go func() {
 		msgs, err := c.session.PinnedMessages(c.ctx, room)
 		if err != nil {
-			c.showToast("读取置顶失败：" + err.Error())
+			c.toastAsync("读取置顶失败：" + err.Error())
 			return
 		}
 		rows := make([]overlayRow, 0, len(msgs)*2)
@@ -373,7 +386,7 @@ func (c *Controller) showPinnedList(room string) {
 		if len(rows) == 0 {
 			rows = []overlayRow{{Key: "hint", Label: "这个房间还没有置顶消息"}}
 		}
-		c.openList("置顶消息", rows)
+		c.openListAsync(epoch, "置顶消息", rows)
 	}()
 }
 
@@ -402,10 +415,11 @@ func (c *Controller) showReadBy(m matrix.Message) {
 
 func (c *Controller) showEditHistory(room, eventID string) {
 	c.openList("编辑历史", []overlayRow{{Key: "hint", Label: "正在读取历史版本…"}})
+	epoch := c.ovEpoch()
 	go func() {
 		bodies, err := c.session.EditHistory(c.ctx, room, eventID)
 		if err != nil {
-			c.showToast("读取编辑历史失败：" + err.Error())
+			c.toastAsync("读取编辑历史失败：" + err.Error())
 			return
 		}
 		rows := make([]overlayRow, 0, len(bodies))
@@ -424,7 +438,7 @@ func (c *Controller) showEditHistory(room, eventID string) {
 		if len(rows) == 0 {
 			rows = []overlayRow{{Key: "hint", Label: "没有可用的历史版本"}}
 		}
-		c.openList("编辑历史", rows)
+		c.openListAsync(epoch, "编辑历史", rows)
 	}()
 }
 
@@ -463,11 +477,13 @@ func (c *Controller) jumpToMessage(room, eventID string) {
 	go func() {
 		anchor, err := c.session.JumpToEvent(c.ctx, room, eventID)
 		if err != nil {
-			c.showToast("载入附近消息失败：" + err.Error())
+			c.toastAsync("载入附近消息失败：" + err.Error())
 			return
 		}
-		c.anchorID = anchor
-		c.refresh()
-		c.tree.MarkDirty(c.tree.Root())
+		c.postUI(func() {
+			c.anchorID = anchor
+			c.refresh()
+			c.markDirty()
+		})
 	}()
 }

@@ -117,6 +117,12 @@ func (c *Client) SearchMessagesServer(ctx context.Context, q SearchQuery) (*Sear
 		Highlights: append([]string(nil), cat.Highlights...),
 	}
 	for _, r := range cat.Results {
+		// A hit without an event ID cannot be opened via /context, and one
+		// without a room ID cannot even select a conversation. Such results
+		// would render as dead "goto:room|" rows, so drop them at the wire.
+		if r.Result.EventID == "" || r.Result.RoomID == "" {
+			continue
+		}
 		body, _ := r.Result.Content["body"].(string)
 		out.Hits = append(out.Hits, SearchHit{
 			RoomID: r.Result.RoomID, EventID: r.Result.EventID,

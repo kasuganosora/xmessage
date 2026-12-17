@@ -16,6 +16,7 @@ func (c *Controller) showPushRules() {
 		return
 	}
 	c.openList("通知规则", []overlayRow{{Key: "hint", Label: "正在读取推送规则…"}})
+	epoch := c.ovEpoch()
 	go func() {
 		rules, err := c.session.PushRules(c.ctx)
 		if err != nil {
@@ -61,7 +62,7 @@ func (c *Controller) showPushRules() {
 			}
 		}
 		rows = append(rows, overlayRow{Key: "tool:settings", Label: "‹ 返回设置"})
-		c.postUI(func() { c.openList("通知规则", rows) })
+		c.publishUI(epoch, func() { c.openList("通知规则", rows) })
 	}()
 }
 

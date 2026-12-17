@@ -54,6 +54,8 @@ type Controller struct {
 	ovTitle    string
 	ovRows     []overlayRow
 	ovPage     int
+	ovSeq      uint64 // bumps on every user open/close; stale async results are dropped
+	publishing bool   // UI thread only: a queued publisher is opening its sheet
 	anchorID   string // event to centre after a /context jump
 	ovInput    string
 	menuMsg    matrix.Message
@@ -549,7 +551,7 @@ func (c *Controller) sendMessage() {
 			room := c.selected
 			go func() {
 				if _, err := c.session.SendReply(c.ctx, room, text, to); err != nil {
-					c.showToast("回复失败：" + err.Error())
+					c.toastAsync("回复失败：" + err.Error())
 				}
 			}()
 			return
@@ -561,7 +563,7 @@ func (c *Controller) sendMessage() {
 		if !c.demo && c.session != nil {
 			go func() {
 				if err := c.session.EditEvent(c.ctx, room, id, text); err != nil {
-					c.showToast("编辑失败：" + err.Error())
+					c.toastAsync("编辑失败：" + err.Error())
 				}
 			}()
 			return
@@ -585,7 +587,7 @@ func (c *Controller) sendMessage() {
 	room := c.selected
 	go func() {
 		if err := c.session.Send(c.ctx, room, text); err != nil {
-			c.showToast("发送失败：" + err.Error())
+			c.toastAsync("发送失败：" + err.Error())
 		}
 	}()
 }
@@ -599,6 +601,47 @@ func demoTxn() string {
 func (c *Controller) showToast(msg string) {
 	c.toast, c.toastAt = msg, time.Now()
 	c.tree.MarkDirty(c.tree.Root())
+}
+
+// toastAsync is the worker-goroutine form of showToast. core.Tree.MarkDirty
+// is lock-free and the retained-mode widget tree must only be touched from
+// the Layout thread, so every async result hops through the UI task queue.
+func (c *Controller) toastAsync(msg string) {
+	c.postUI(func() { c.showToast(msg) })
+}
+
+// ovEpoch snapshots the overlay generation on the UI thread. Async work that
+// will publish a sheet captures it before launching the worker; if the user
+// closes or replaces the sheet meanwhile, the late result is discarded
+// instead of popping a stale overlay back up.
+func (c *Controller) ovEpoch() uint64 { return c.ovSeq }
+
+func (c *Controller) publishUI(epoch uint64, fn func()) {
+	c.postUI(func() {
+		if c.ovSeq != epoch {
+			return
+		}
+		// Opening the result sheet is part of this publication, not a user
+		// action: don't invalidate other tasks queued for the same epoch.
+		c.publishing = true
+		fn()
+		c.publishing = false
+	})
+}
+
+// openListAsync and setOverlayRowsAsync are the worker-goroutine forms of their
+// UI-thread counterparts. Rows are plain values, so building them off the UI
+// thread is safe; only publishing them needs the Layout thread.
+func (c *Controller) openListAsync(epoch uint64, title string, rows []overlayRow) {
+	c.publishUI(epoch, func() { c.openList(title, rows) })
+}
+
+func (c *Controller) setOverlayRowsAsync(epoch uint64, rows []overlayRow) {
+	c.publishUI(epoch, func() { c.setOverlayRows(rows) })
+}
+
+func (c *Controller) markDirtyAsync() {
+	c.postUI(func() { c.markDirty() })
 }
 
 func (c *Controller) toastText() string {
@@ -695,6 +738,6 @@ func (c *Controller) loadPresence(st matrix.State) {
 		c.presenceMu.Lock()
 		c.presence[roomID] = state
 		c.presenceMu.Unlock()
-		c.tree.MarkDirty(c.tree.Root())
+		c.markDirtyAsync()
 	}(r.ID, peer)
 }

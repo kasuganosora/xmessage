@@ -42,13 +42,14 @@ func (c *Controller) openRoomSettings() {
 		return
 	}
 	c.openList("房间设置", []overlayRow{{Key: "hint", Label: "正在读取房间状态…"}})
+	epoch := c.ovEpoch()
 	go func() {
 		r, err := c.session.LoadRoomSettings(c.ctx, room)
 		if err != nil {
-			c.showToast("读取房间设置失败：" + err.Error())
+			c.toastAsync("读取房间设置失败：" + err.Error())
 			return
 		}
-		c.setOverlayRows(c.settingsRows(r))
+		c.publishUI(epoch, func() { c.setOverlayRows(c.settingsRows(r)) })
 	}()
 }
 
@@ -327,14 +328,15 @@ func (c *Controller) governanceAction(rest string) {
 			c.showToast("先填写 #alias:server")
 			return
 		}
+		epoch := c.ovEpoch()
 		go func() {
 			id, err := c.session.ResolveAlias(c.ctx, input)
 			if err != nil {
-				c.showToast("解析失败：" + err.Error())
+				c.toastAsync("解析失败：" + err.Error())
 				return
 			}
-			c.showToast("别名指向 " + id)
-			c.setOverlayRows([]overlayRow{
+			c.toastAsync("别名指向 " + id)
+			c.setOverlayRowsAsync(epoch, []overlayRow{
 				{Key: "hint", Label: input, Sub: id},
 				{Key: "gov:goto|" + id, Label: "切换到该房间"},
 			})
@@ -386,10 +388,11 @@ func (c *Controller) showAllowedSpaces() {
 	}
 	room := c.selected
 	c.openList("受限空间名单", []overlayRow{{Key: "hint", Label: "正在读取加入规则…"}})
+	epoch := c.ovEpoch()
 	go func() {
 		rule, ids, err := c.session.JoinRules(c.ctx, room)
 		if err != nil {
-			c.showToast("读取加入规则失败：" + err.Error())
+			c.toastAsync("读取加入规则失败：" + err.Error())
 			return
 		}
 		c.store.SetRoomAllowedSpaces(room, ids)
@@ -404,7 +407,7 @@ func (c *Controller) showAllowedSpaces() {
 			})
 		}
 		rows = append(rows, overlayRow{Key: "gov:settings", Label: "‹ 返回房间设置"})
-		c.openList("受限空间名单", rows)
+		c.openListAsync(epoch, "受限空间名单", rows)
 	}()
 }
 
@@ -419,14 +422,14 @@ func (c *Controller) runGov(fn func() error, ok, needInput string) {
 }
 
 func (c *Controller) showPowerLevels() {
-	room := c.selected
+	room, me := c.selected, c.govUserID()
+	epoch := c.ovEpoch()
 	go func() {
 		pl, err := c.session.RoomPowerLevels(c.ctx, room)
 		if err != nil {
-			c.showToast("读取权限失败：" + err.Error())
+			c.toastAsync("读取权限失败：" + err.Error())
 			return
 		}
-		me := c.govUserID()
 		rows := []overlayRow{
 			{Key: "hint", Label: "权限管理", Sub: fmt.Sprintf("我的权限 %d · 改权限需要 %d",
 				pl.UserLevel(me), pl.StateDefault)},
@@ -455,7 +458,7 @@ func (c *Controller) showPowerLevels() {
 				Key: "gov:threshold|" + item.key, Label: item.label,
 				Sub: "当前 " + strconv.Itoa(pl.Needed(item.key)) + " · 点选新门槛"})
 		}
-		c.openList("权限与管理员", rows)
+		c.openListAsync(epoch, "权限与管理员", rows)
 	}()
 }
 

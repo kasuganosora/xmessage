@@ -49,18 +49,19 @@ func (c *Controller) cryptoAction(key string) {
 	}
 	value := strings.TrimSpace(c.modalInput.Value())
 	run := func(fn func() (string, error)) {
+		epoch := c.ovEpoch()
 		go func() {
 			out, err := fn()
 			if err != nil {
-				c.showToast("操作失败：" + err.Error())
+				c.toastAsync("操作失败：" + err.Error())
 				return
 			}
 			if out != "" {
-				c.setOverlayRows([]overlayRow{{Key: "crypto:result", Label: out}})
+				c.setOverlayRowsAsync(epoch, []overlayRow{{Key: "crypto:result", Label: out}})
 				copyToClipboard(out)
-				c.showToast("结果已复制")
+				c.toastAsync("结果已复制")
 			} else {
-				c.showToast("已完成")
+				c.toastAsync("已完成")
 			}
 		}()
 	}

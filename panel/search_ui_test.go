@@ -160,3 +160,24 @@ func TestServerSearchScopeModeAndReset(t *testing.T) {
 		t.Fatalf("mode switch did not reset server state: %+v", c.srvSearch)
 	}
 }
+
+// A malformed server hit must not become a clickable row with an empty anchor.
+func TestServerSearchRowsNeverEmitDeadJumpRows(t *testing.T) {
+	_, _, c, _ := serverSearchFixture(t)
+	c.srvSearch.term = "needle"
+	c.srvSearch.hits = []matrix.SearchHit{
+		{RoomID: "!r:example.org", EventID: "", Sender: "@a:example.org", Body: "orphan"},
+		{RoomID: "", EventID: "$noroom", Sender: "@a:example.org", Body: "orphan"},
+		{RoomID: "!r:example.org", EventID: "$ok", Sender: "@b:example.org", Body: "needle"},
+	}
+	rows := c.serverSearchRows("needle")
+	jumps := []string{}
+	for _, r := range rows {
+		if strings.HasPrefix(r.Key, "goto:") {
+			jumps = append(jumps, r.Key)
+		}
+	}
+	if len(jumps) != 1 || jumps[0] != "goto:!r:example.org|$ok" {
+		t.Fatalf("jump rows = %+v, want only the usable hit", jumps)
+	}
+}

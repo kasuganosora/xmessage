@@ -47,7 +47,7 @@ func (c *Controller) accountAction(key string) {
 		if c.session != nil {
 			go func() {
 				if err := c.session.Logout(c.ctx); err != nil {
-					c.showToast("服务端登出失败：" + err.Error())
+					c.toastAsync("服务端登出失败：" + err.Error())
 				}
 			}()
 		}

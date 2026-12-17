@@ -253,7 +253,7 @@ func (c *Controller) downloadAttachment(m matrix.Message) {
 	go func() {
 		data, _, err := c.session.FetchAttachment(c.ctx, m, false)
 		if err != nil {
-			c.showToast("下载失败：" + err.Error())
+			c.toastAsync("下载失败：" + err.Error())
 			return
 		}
 		name := m.Attachment.Filename
@@ -262,13 +262,13 @@ func (c *Controller) downloadAttachment(m matrix.Message) {
 		}
 		path, err := downloadTarget(name)
 		if err != nil {
-			c.showToast("保存失败：" + err.Error())
+			c.toastAsync("保存失败：" + err.Error())
 			return
 		}
 		if err := os.WriteFile(path, data, 0o600); err != nil {
-			c.showToast("保存失败：" + err.Error())
+			c.toastAsync("保存失败：" + err.Error())
 			return
 		}
-		c.showToast("已保存：" + path)
+		c.toastAsync("已保存：" + path)
 	}()
 }
