@@ -20,9 +20,7 @@ func TestSettingsRoundTripAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("settings perms = %v, want 0600", info.Mode().Perm())
-	}
+	requireOwnerOnlyPerm(t, info)
 	got := loadSettingsFrom(path)
 	if got.Theme != "dark" || got.TextScale != 1.2 || got.Notifications {
 		t.Fatalf("round trip mismatch: %+v", got)

@@ -35,7 +35,8 @@ func TestEncryptedSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keyInfo.Mode().Perm() != 0600 || keyInfo.Size() != settingsKeySize {
+	requireOwnerOnlyPerm(t, keyInfo)
+	if keyInfo.Size() != settingsKeySize {
 		t.Fatalf("key file = %v / %d bytes", keyInfo.Mode().Perm(), keyInfo.Size())
 	}
 	got := loadSettingsFrom(path)

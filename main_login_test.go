@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -55,7 +56,10 @@ func TestRealGUILogin(t *testing.T) {
 	if err != nil || saved.Token != token || saved.Server == "" {
 		t.Fatalf("saved session = %+v / %v", saved, err)
 	}
-	if info, err := os.Stat(rt.sessPath); err != nil || info.Mode().Perm() != 0600 {
+	if info, err := os.Stat(rt.sessPath); err != nil ||
+		(runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+		// Windows derives FileMode from the read-only attribute (0666/0444)
+		// and cannot represent owner-only bits.
 		t.Fatalf("session perms = %v / %v", info, err)
 	}
 	// /sync must actually be running; give the first immediate poll a moment.

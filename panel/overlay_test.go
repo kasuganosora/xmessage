@@ -119,8 +119,7 @@ func TestDetailToolRegions(t *testing.T) {
 }
 
 func TestAccountRowsIsolatedFromRealConfig(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	isolateUserDirs(t)
 	c := testController()
 	rows := c.accountRows()
 	if len(rows) != 2 {

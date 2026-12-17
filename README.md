@@ -251,7 +251,7 @@ CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -tags goolm -o matrix-client .
 
 运行期系统依赖：Linux 需要 `libfreetype.so.6`（Debian/Ubuntu 装 `libfreetype6`，Fedora 装 `freetype`）与可用的 OpenGL / X11 环境；Windows 要让 `libfreetype.dll` 和 exe 同目录（CI 产物已打包，手动构建可从 GoUI 模块的 `font/freetype/libfreetype.dll` 复制）；macOS 用系统字体与 Metal / GL 后端，无需额外安装。`-backend auto` 会挑当前平台可用的后端。
 
-CI 里 `TestVisual` 只在 macOS 跑（要创建真实离屏窗口并比对截图），其它平台的 `panel` 非视觉用例靠 `headlessEnv` 全跑；`TestReal*` 真机用例默认 Skip，不进 CI。
+CI 里 `TestVisual` 只在 macOS 跑（要创建真实离屏窗口并比对截图），其它平台的 `panel` 非视觉用例靠 `headlessEnv` 全跑；`TestReal*` 真机用例默认 Skip，不进 CI。文件权限断言（`0600`）只在 POSIX 平台生效：Windows 的 Go `FileMode` 来自只读属性，只能给出 `0666` / `0444`，无法表达 owner-only 位；测试用 `panel/test_platform_test.go` 的 `requireOwnerOnlyPerm` / `isolateUserDirs` 统一处理平台差异。
 
 ## 现在涵盖的 Matrix 能力
 

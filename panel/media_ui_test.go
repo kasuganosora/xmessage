@@ -43,7 +43,7 @@ func TestDiskFileSourceStaysInsideRoot(t *testing.T) {
 }
 
 func TestDownloadTargetDoesNotClobber(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserDirs(t)
 	first, err := downloadTarget("pic.png")
 	if err != nil {
 		t.Fatal(err)
