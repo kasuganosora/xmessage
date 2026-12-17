@@ -368,6 +368,7 @@ func (c *Controller) drawViewer(p *painter, b uimath.Rect) {
 	}
 	if c.viewerTex != render.InvalidTexture {
 		p.buf.DrawImage(render.ImageCmd{
+			Tint:    uimath.ColorWhite,
 			Texture: c.viewerTex,
 			SrcRect: uimath.NewRect(0, 0, 1, 1),
 			DstRect: area,

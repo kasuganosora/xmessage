@@ -8,6 +8,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"strings"
 
@@ -40,6 +41,7 @@ func (c *Controller) drawMediaCard(p *painter, a *matrix.Attachment,
 	tex := c.thumbnailTexture(p, a)
 	if tex != render.InvalidTexture {
 		p.buf.DrawImage(render.ImageCmd{
+			Tint:    uimath.ColorWhite,
 			Texture: tex,
 			DstRect: uimath.NewRect(icon.X, icon.Y, icon.Width, icon.Height),
 			SrcRect: uimath.NewRect(0, 0, 1, 1),
@@ -142,6 +144,12 @@ func (c *Controller) textureForURI(p *painter, key string, a *matrix.Attachment,
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, decoded.Bounds().Dx(), decoded.Bounds().Dy()))
 	draw.Draw(rgba, rgba.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+	// The image pipeline ignores ImageCmd.Corners, so avatars are masked in
+	// the decoded pixels instead. Premultiplying RGB too avoids a dark fringe
+	// at the antialiased edge when the backend blends with its background.
+	if strings.HasPrefix(key, "avatar:") {
+		maskCircle(rgba)
+	}
 	tex, err := p.cfg.Backend.CreateTexture(render.TextureDesc{
 		Width: rgba.Bounds().Dx(), Height: rgba.Bounds().Dy(),
 		Format: render.TextureFormatRGBA8, Filter: render.TextureFilterLinear,
@@ -271,4 +279,40 @@ func (c *Controller) downloadAttachment(m matrix.Message) {
 		}
 		c.toastAsync("已保存：" + path)
 	}()
+}
+
+// maskCircle fades the pixels outside a centred circle to transparent with a
+// one-pixel antialiased edge. It is applied to avatar textures only; message
+// thumbnails keep their rectangular shape.
+func maskCircle(img *image.RGBA) {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	cx, cy := float64(w)/2, float64(h)/2
+	r := cx
+	if cy < r {
+		r = cy
+	}
+	if r <= 0 {
+		return
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dx := (float64(x) + 0.5 - cx) / r
+			dy := (float64(y) + 0.5 - cy) / r
+			d := math.Sqrt(dx*dx + dy*dy)
+			coverage := (1 - d) * r
+			if coverage >= 1 {
+				continue
+			}
+			if coverage < 0 {
+				coverage = 0
+			}
+			i := img.PixOffset(x, y)
+			for ch := 0; ch < 4; ch++ {
+				img.Pix[i+ch] = uint8(float64(img.Pix[i+ch]) * coverage)
+			}
+		}
+	}
 }

@@ -118,6 +118,10 @@ make cross                    # 一次编出 5 个平台/架构产物到 dist/�
 - `telegram_info.png` — 1280×800，标题栏打开的会话资料卡
 - `telegram_settings.png` — 1280×800，Telegram 风格设置面板
 - `telegram_light.png` — 1280×800，切回浅色配色后的同一布局
+- `telegram_avatar_image.png` — 1280×800，真实 mxc 头像纹理 + 已发送图片消息（`TestVisualMxcAvatarAndSentImage`）
+- `telegram_image_viewer.png` — 1280×800，点击图片消息后的大图预览
+
+真实头像与图片消息用 `panel/avatar_image_test.go` 覆盖：构造带 `m.room.avatar` 与 `m.image` 事件的 sync fixture，把 PNG 字节预置进 `thumbBytes`，走完整的 `image.Decode → CreateTexture → UpdateTexture → DrawImage`；断言头像中心像素是图片本身、圆外是面板背景、缩略图与大图纹理都成功创建，并断言列表行间不再出现分隔线。注意 `render.ImageCmd` 必须显式带 `Tint: uimath.ColorWhite`：Metal 后端把纹理 alpha 直接乘以 `Tint.A`，零值会让图片完全透明（GL 后端会自动补白色，所以这个问题只在 Metal 上暴露），`TestImageCommandsAlwaysSetTint` 用 AST 守卫所有 `ImageCmd` 字面量。图片管线忽略 `ImageCmd.Corners`，圆形头像因此在解码后对 `avatar:` 前缀的纹理做逐像素圆形 alpha 遮罩。
 
 测试还会检查三个栏都不是空白、`computeFrame` 在各尺寸下不产生负宽度、气泡底部锚定正确、滚轮方向和按钮命中区域正确。登录 / 设置 / 验证 / 话题 / 推送规则 / 空间批量管理 / 目录筛选 / 拖拽式层级编辑器 / 双模式搜索这些浮层用纯状态测试覆盖 rows、分页、按钮命中区域、输入控件跟随字段、拖拽手势落点、关闭时输入复位和动作分发，不额外生成截图。协议层用 `httptest` 锁住 wire shape（`/search` 的 `filter.rooms`、`/publicRooms` 的 `room_types`、`/pushrules` upsert、话题订阅与已读回执），异步 UI 回调统一断言「先 `postUI`、再由 `Layout` 消费」；`panel/ui_thread_test.go` 还做源码级守卫，解析每个 `go func` 字面量、禁止在 `postUI` 闭包之外直接读写 widget tree 或 UI 状态（worker 侧统一走 `toastAsync` / `openListAsync` / `setOverlayRowsAsync` / `markDirtyAsync`）；浮层结果还带 `ovSeq` 代次号，请求在浮层被关闭或替换后才返回时直接丢弃，不会把旧面板重新弹出；设置文件加密用临时目录验证密文形状、nonce 不复用、缺密钥/改密文的明确报错与明文回退。
 

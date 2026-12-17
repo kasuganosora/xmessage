@@ -425,6 +425,7 @@ func (c *Controller) drawBubble(p *painter, b *convBlock, x, y, width float32) {
 		a := b.inline[i]
 		if tex := c.thumbnailTexture(p, &a); tex != render.InvalidTexture {
 			p.buf.DrawImage(render.ImageCmd{
+				Tint:    uimath.ColorWhite,
 				Texture: tex,
 				DstRect: uimath.NewRect(r.X+2, r.Y+2, r.Width-4, r.Height-4),
 				SrcRect: uimath.NewRect(0, 0, 1, 1),

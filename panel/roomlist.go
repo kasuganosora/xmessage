@@ -124,7 +124,8 @@ func (c *Controller) drawRoomRow(p *painter, r matrix.Room, x, width, y float32,
 		lw := p.measure(label, 10)
 		p.text(label, bx+(badgeW-lw)/2, y+41, 10, 0, light.badgeText, zText)
 	}
-	p.rect(uimath.NewRect(tx, y+roomRowH-4, x+width-inset-14-tx, 1), light.line, 0, zFill)
+	// Telegram's night room list has no per-row dividers: the selected row's
+	// blue fill and the avatar circles are the only separators.
 }
 
 func matrixClock(ts int64) string {

@@ -21,10 +21,10 @@ func (c *Controller) drawAvatar(p *painter, x, y, size float32, uri, name string
 		att := &matrix.Attachment{URI: uri, Kind: "m.image", MimeType: "image/png"}
 		if tex := c.textureForURI(p, "avatar:"+uri, att, false); tex != render.InvalidTexture {
 			p.buf.DrawImage(render.ImageCmd{
+				Tint:    uimath.ColorWhite,
 				Texture: tex,
 				DstRect: uimath.NewRect(x, y, size, size),
 				SrcRect: uimath.NewRect(0, 0, 1, 1),
-				Corners: uimath.CornersAll(size / 2),
 			}, zFill, 1)
 			return
 		}

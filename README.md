@@ -16,6 +16,8 @@
 | [会话资料](panel/testdata/screenshots/telegram_info.png) | 点击标题栏右侧「⋯」打开的资料卡 |
 | [设置面板](panel/testdata/screenshots/telegram_settings.png) | 设置里的账号卡、开关分组与界面缩放 |
 | [浅色主题](panel/testdata/screenshots/telegram_light.png) | 关闭夜间模式后的同一布局 |
+| [头像与图片消息](panel/testdata/screenshots/telegram_avatar_image.png) | 真实 mxc 头像（圆形）与已发送图片的缩略图气泡 |
+| [图片预览](panel/testdata/screenshots/telegram_image_viewer.png) | 点击图片消息打开的大图预览 |
 
 截图是演示模式的 2 倍分辨率画面，数据为内置示例会话，不代表真实服务器内容。
 
@@ -36,6 +38,10 @@
 ![会话资料卡](panel/testdata/screenshots/telegram_info.png)
 
 ![设置面板](panel/testdata/screenshots/telegram_settings.png)
+
+![头像与图片消息](panel/testdata/screenshots/telegram_avatar_image.png)
+
+![图片预览](panel/testdata/screenshots/telegram_image_viewer.png)
 
 </details>
 
