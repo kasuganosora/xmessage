@@ -124,10 +124,10 @@ make cross                    # 一次编出 5 个平台/架构产物到 dist/�
 
 真实头像与图片消息用 `panel/avatar_image_test.go` 覆盖：构造带 `m.room.avatar` 与 `m.image` 事件的 sync fixture，把 PNG 字节预置进 `thumbBytes`，走完整的 `image.Decode → CreateTexture → UpdateTexture → DrawImage`；断言头像中心像素是图片本身、圆外是面板背景、缩略图与大图纹理都成功创建，并断言列表行间不再出现分隔线。注意 `render.ImageCmd` 必须显式带 `Tint: uimath.ColorWhite`：Metal 后端把纹理 alpha 直接乘以 `Tint.A`，零值会让图片完全透明（GL 后端会自动补白色，所以这个问题只在 Metal 上暴露），`TestImageCommandsAlwaysSetTint` 用 AST 守卫所有 `ImageCmd` 字面量。圆形头像与内嵌图片直接传 `ImageCmd.Corners`（ui v0.4.8 起 Metal / GL 与其余后端一致地做 GPU 圆角遮罩），不再在客户端对纹理做逐像素 alpha 遮罩。
 
-视觉层依赖 `github.com/kasuganosora/ui v0.4.10` 的三个能力：真实矢量路径
+视觉层依赖 `github.com/kasuganosora/ui v0.4.11` 的三个能力：真实矢量路径
 （`CmdTriangles` / `DrawPath`，用于线性图标、气泡尾巴与已读双勾）、全后端
 圆角图片遮罩（`ImageCmd.Corners`，用于圆形头像与内嵌图片）、以及浮层背景
-模糊（`DrawBlur`，v0.4.9 起 `BlurCmd.Corners` 支持圆角裁切，v0.4.10 起 `ClampedCorners()` 统一各 fallback 的半径上限）。本地 `go.work` 指向 `../ui`，CI 与 `make cross` 用
+模糊（`DrawBlur`，v0.4.9 起 `BlurCmd.Corners` 支持圆角裁切，v0.4.10 起 `ClampedCorners()` 统一各 fallback 的半径上限，v0.4.11 起 Metal / GL / Vulkan / DX9 / DX11 的 `roundedRectSDF`、AA 带与 1px 抗锯齿 pad 完全对齐）。本地 `go.work` 指向 `../ui`，CI 与 `make cross` 用
 `GOWORK=off` 解析已发布的 tag；改动 ui 库后要先发版并升级 `go.mod`，否则
 交叉编译会找不到新增 API。
 

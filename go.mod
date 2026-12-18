@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/ebitengine/purego v0.10.0
-	github.com/kasuganosora/ui v0.4.10
+	github.com/kasuganosora/ui v0.4.11
 	github.com/rs/zerolog v1.35.1
 	maunium.net/go/mautrix v0.33.0
 )
