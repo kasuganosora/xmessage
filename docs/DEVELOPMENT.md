@@ -101,9 +101,9 @@ panel/
 ```bash
 make fmt                      # gofmt -tags goolm ./...
 make vet                     # 关闭 unsafeptr 分析器：AppKit 桥接要把 purego 返回的 C 地址转回指针读 C 字符串
-make test                     # 协议 + 状态 + 视觉分三个进程跑，避免 AppKit 主线程限制
+make test                     # 协议 + 状态 + 视觉分组跑，避免 AppKit 主线程限制
 make race                     # 并发检查
-go test -tags goolm ./panel -run TestVisual -count=1   # 重新生成截图
+make test-visual              # 逐个视觉用例独立进程跑并重新生成截图
 make build
 make cross                    # 一次编出 5 个平台/架构产物到 dist/（见下节）
 ```
@@ -135,7 +135,7 @@ make cross                    # 一次编出 5 个平台/架构产物到 dist/�
 
 视觉测试把演示数据的时钟和相对时间标签的时钟都固定到同一个时刻（`LoadDemoAt` + `labelNow`），所以连续跑两次得到的 PNG 是逐字节一致的；否则消息时间戳跟着 `time.Now()` 漂移，每次跑测试都会把 golden 改成一份新噪声。
 
-需要离屏窗口的测试统一以 `TestVisual` 开头，`make test` / `make race` 会把它们单独放到一个进程里跑（AppKit 要求 `NSWindow` 在主线程实例化）。纯状态与命中区域测试用 `headlessEnv`：同一棵 widget tree、同一套 Layout，但不创建原生窗口和字体后端，所以 `-race` 下不会再撞上 AppKit 断言。
+需要离屏窗口的测试统一以 `TestVisual` 开头，`make test` / `make race` 会调用 `make test-visual`，把每个用例放进独立进程跑（AppKit 要求 `NSWindow` 在主线程实例化，同一进程里连续创建多个离屏窗口偶发原生崩溃）。CI 的 macOS job 也调用同一个 target。纯状态与命中区域测试用 `headlessEnv`：同一棵 widget tree、同一套 Layout，但不创建原生窗口和字体后端，所以 `-race` 下不会再撞上 AppKit 断言。
 
 macOS AppKit 偶发报「NSWindow 只能在主线程实例化」，这是测试窗口在非主线程创建时的平台限制，`-race` 下更容易触发。`make race` 因此分三步：`matrix` 包全程 `-race`、`panel` 的非视觉测试 `-race`、视觉测试不加 `-race`；纯状态测试不创建窗口，不会触发该问题。视觉测试偶发崩溃时重跑一次即可。
 
@@ -168,7 +168,7 @@ CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -tags goolm -o matrix-client .
 
 运行期系统依赖：Linux 需要 `libfreetype.so.6`（Debian/Ubuntu 装 `libfreetype6`，Fedora 装 `freetype`）与可用的 OpenGL / X11 环境；Windows 要让 `libfreetype.dll` 和 exe 同目录（CI 产物已打包，手动构建可从 GoUI 模块的 `font/freetype/libfreetype.dll` 复制）；macOS 用系统字体与 Metal / GL 后端，无需额外安装。`-backend auto` 会挑当前平台可用的后端。
 
-CI 里 `TestVisual` 只在 macOS 跑（要创建真实离屏窗口并比对截图），其它平台的 `panel` 非视觉用例靠 `headlessEnv` 全跑；`TestReal*` 真机用例默认 Skip，不进 CI。文件权限断言（`0600`）只在 POSIX 平台生效：Windows 的 Go `FileMode` 来自只读属性，只能给出 `0666` / `0444`，无法表达 owner-only 位；测试用 `panel/test_platform_test.go` 的 `requireOwnerOnlyPerm` / `isolateUserDirs` 统一处理平台差异。
+CI 里 `make test-visual` 只在 macOS 跑（要创建真实离屏窗口并比对截图），其它平台的 `panel` 非视觉用例靠 `headlessEnv` 全跑；`TestReal*` 真机用例默认 Skip，不进 CI。文件权限断言（`0600`）只在 POSIX 平台生效：Windows 的 Go `FileMode` 来自只读属性，只能给出 `0666` / `0444`，无法表达 owner-only 位；测试用 `panel/test_platform_test.go` 的 `requireOwnerOnlyPerm` / `isolateUserDirs` 统一处理平台差异。
 
 
 ## 用真实 homeserver 联调

@@ -75,7 +75,7 @@ jobs:
         # path is only exercised on macOS in CI. headlessEnv covers the rest
         # of the panel suite on every platform above.
         if: runner.os == 'macOS'
-        run: go test -tags goolm ./panel -run TestVisual -count=1
+        run: make test-visual
 
       - name: Build binary
         run: go build -tags goolm -trimpath -ldflags '-s -w' -o dist/${{ matrix.binary }} .

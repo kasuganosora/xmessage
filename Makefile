@@ -1,7 +1,7 @@
 GO ?= go
 TAGS := goolm
 
-.PHONY: build run test race vet fmt cross
+.PHONY: build run test test-visual race vet fmt cross
 
 # Same target list as .github/workflows/build.yml. Windows ARM64 is absent:
 # GoUI v0.4.7 only ships FreeType offsets for windows/amd64.
@@ -35,7 +35,16 @@ run:
 test:
 	$(GO) test -tags $(TAGS) ./matrix . -count=1
 	$(GO) test -tags $(TAGS) ./panel -run 'Test[^V]' -count=1
-	$(GO) test -tags $(TAGS) ./panel -run TestVisual -count=1
+	$(MAKE) test-visual
+
+# Each windowed test gets its own process: AppKit/Metal keeps NSWindow and
+# drawable state on the main thread, and creating many windows in one test
+# binary intermittently crashes with an exit-code-1 native fault on CI.
+test-visual:
+	@for tn in $$($(GO) test -tags $(TAGS) ./panel -list '^TestVisual' | grep '^Test'); do \
+		echo "visual: $$tn"; \
+		$(GO) test -tags $(TAGS) ./panel -run "^$$tn$$" -count=1 || exit 1; \
+	done
 
 # AppKit requires NSWindow on the OS main thread. Under the race detector the
 # windowed visual tests can land on another thread, so they run without -race
@@ -43,7 +52,7 @@ test:
 race:
 	$(GO) test -tags $(TAGS) -race ./matrix -count=1
 	$(GO) test -tags $(TAGS) -race ./panel -run 'Test[^V]' -count=1
-	$(GO) test -tags $(TAGS) ./panel -run TestVisual -count=1
+	$(MAKE) test-visual
 
 # The AppKit drop bridge passes Objective-C object addresses (uintptr from
 # purego.SyscallN) back into unsafe.Pointer to read C strings; the unsafeptr
