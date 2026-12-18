@@ -90,5 +90,5 @@ Matrix 协议覆盖清单、真 homeserver 上验证过的坑，以及各子系�
 - 拖拽式层级编辑器的候选只来自本地已加入房间（拖拽手势在自绘浮层里，不是系统级跨窗口拖放）；目录筛选面板的房间类型依赖服务端支持 `filter.room_types`，老服务端可能忽略该条件。
 - 服务端全文检索依赖 homeserver 开启并索引 `/search`，且只覆盖明文房间；`order_by=rank` 等高级排序、`groupings` 分组和跨已离开房间的检索没有进 UI。本地搜索索引和本地历史加密都是设备本地能力，不跨设备同步。
 - 设置文件加密是**设备本地的静态加密**：`settings.key` 与 `settings.json` 同目录、同权限，能防随手查看与只拷贝 `settings.json` 的备份，但能读该用户配置目录的进程也能读密钥；没有接系统钥匙串 / 硬件密钥，也不跨设备同步。
-- Windows ARM64 目前编译不了：`github.com/kasuganosora/ui v0.4.11` 的 FreeType 结构体偏移量只有 `windows && amd64`（`font/freetype/offsets_windows_amd64.go`），换到 arm64 会报 `undefined: offFaceSize` 一类错误，需要上游库补对应 offsets。三平台 CI 矩阵因此只覆盖 Windows amd64。
+- Windows ARM64 目前编译不了：`github.com/kasuganosora/ui v0.4.12` 的 FreeType 结构体偏移量只有 `windows && amd64`（`font/freetype/offsets_windows_amd64.go`），换到 arm64 会报 `undefined: offFaceSize` 一类错误，需要上游库补对应 offsets。三平台 CI 矩阵因此只覆盖 Windows amd64。
 - 演示模式的示例会话和自动回复只是为了看布局，不代表真实服务器行为。
